@@ -92,7 +92,7 @@ jobs:
         run: |
           npm ci
           npm run build
-          npx cap copy android
+          npx cap sync android
 
       - name: Build Android APK
         working-directory: android
