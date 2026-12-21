@@ -130,6 +130,12 @@ body,
   color: #4dc8ff;
 }
 
+.engine-pill.sample {
+  background: linear-gradient(90deg, rgba(255, 176, 32, 0.24), rgba(255, 107, 53, 0.22));
+  border: 1px solid rgba(255, 176, 32, 0.45);
+  color: #ffd166;
+}
+
 .engine-pill.fallback {
   background: rgba(255, 176, 32, 0.16);
   color: #ffc857;
@@ -722,6 +728,16 @@ body,
   background: rgba(255, 255, 255, 0.06);
   padding: 2px 6px;
   border-radius: 6px;
+}
+
+.car-badge.gold {
+  background: rgba(255, 176, 32, 0.16);
+  border: 1px solid rgba(255, 176, 32, 0.36);
+  color: #ffd166;
+}
+
+.car-card.is-recorded {
+  background: linear-gradient(155deg, rgba(255, 176, 32, 0.05), var(--surface) 58%);
 }
 
 .preview-chip {

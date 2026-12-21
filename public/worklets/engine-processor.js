@@ -41,8 +41,11 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.port.onmessage = (e) => {
       if (e.data && e.data.type === 'config') {
         this.applyConfig(e.data.config);
+      } else if (e.data && e.data.type === 'pops') {
+        this.popsEnabled = Boolean(e.data.enabled);
       }
     };
+    this.popsEnabled = false;
   }
 
   nextRand() {
@@ -142,7 +145,7 @@ class EngineProcessor extends AudioWorkletProcessor {
             if (this.nextRand() > 0.28) {
               this.triggerPulse(cylGain * 0.28, baseTau * 1.25, this.noiseLevel * 0.5);
             }
-            if (this.nextRand() < 0.075 * this.crackle) {
+            if (this.popsEnabled && this.nextRand() < 0.075 * this.crackle) {
               const burstAmp = 1.55 + this.nextRand() * 1.15;
               this.triggerPulse(burstAmp, baseTau * 0.52, 1.05);
             }

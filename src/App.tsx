@@ -29,14 +29,14 @@ import type {
   TelemetrySourceType
 } from './types/engine';
 
-const STORAGE_KEY = 'bimmer-roar-state-v1';
+const STORAGE_KEY = 'bimmer-roar-state-v2';
 
 const DEFAULT_SETTINGS: AudioSettings = {
   volume: 0.85,
   subBass: 0.85,
   intensity: 0.75,
   tone: -0.15,
-  popsEnabled: true,
+  popsEnabled: false,
   speedBoost: true,
   idleMute: false,
   motionFusion: true,
@@ -90,6 +90,7 @@ export const App: React.FC = () => {
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [popFlash, setPopFlash] = useState(false);
   const [workletActive, setWorkletActive] = useState<boolean | null>(null);
+  const [usingSample, setUsingSample] = useState(false);
   const [audioState, setAudioState] = useState<string>('idle');
   const [throttleDown, setThrottleDown] = useState(false);
   const [brakeDown, setBrakeDown] = useState(false);
@@ -374,8 +375,10 @@ export const App: React.FC = () => {
       if (!isNativeBg && now - lastUiRender >= 33) {
         lastUiRender = now;
         setSnap(nextSnap);
-        setStatusText(activeProviderRef.current.getStatus());
+        const sampleMsg = audioRef.current.getSampleStatus();
+        setStatusText(sampleMsg || activeProviderRef.current.getStatus());
         setAudioState(audioRef.current.getAudioState());
+        setUsingSample(audioRef.current.isUsingRealSample());
         if (runStartPerfRef.current !== null) {
           setLiveZeroTo100((now - runStartPerfRef.current) / 1000);
         }
@@ -460,8 +463,8 @@ export const App: React.FC = () => {
       <div className="status-strip">
         <span className="status-text">{statusText}</span>
         {workletActive !== null && (
-          <span className={`engine-pill ${workletActive && audioState === 'running' ? 'ok' : 'fallback'}`}>
-            {workletActive ? '物理内核' : '谐波内核'} · {audioState}
+          <span className={`engine-pill ${usingSample ? 'sample' : workletActive && audioState === 'running' ? 'ok' : 'fallback'}`}>
+            {usingSample ? '★ 实车原录' : workletActive ? '物理内核' : '谐波内核'} · {audioState}
           </span>
         )}
       </div>
@@ -661,8 +664,8 @@ export const App: React.FC = () => {
         {/* 车型声浪库 */}
         <section className="garage-section">
           <div className="section-head">
-            <h2>性能声浪库</h2>
-            <span>{CAR_PRESETS.length} 款物理建模引擎</span>
+            <h2>旗舰声浪库</h2>
+            <span>7 款实车原录 + {CAR_PRESETS.length - 7} 款物理引擎</span>
           </div>
           <div className="car-grid">
             {CAR_PRESETS.map((car) => {
@@ -670,7 +673,7 @@ export const App: React.FC = () => {
               return (
                 <div
                   key={car.id}
-                  className={`car-card ${selected ? 'selected' : ''}`}
+                  className={`car-card ${selected ? 'selected' : ''} ${car.isRecorded ? 'is-recorded' : ''}`}
                   style={{ '--car-accent': car.accent } as React.CSSProperties}
                   onClick={() => setCarId(car.id)}
                   role="button"
@@ -680,7 +683,9 @@ export const App: React.FC = () => {
                   }}
                 >
                   <div className="car-card-top">
-                    <span className="car-badge">{car.badge}</span>
+                    <span className={`car-badge ${car.isRecorded ? 'gold' : ''}`}>
+                      {car.isRecorded ? `★ ${car.badge}` : car.badge}
+                    </span>
                     <button
                       type="button"
                       className="preview-chip"

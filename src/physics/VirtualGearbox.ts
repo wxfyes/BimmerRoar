@@ -185,16 +185,18 @@ export class VirtualGearbox {
     const rawGearRpm = this.wheelRpmToEngineRpm(speedMs, this.gear);
 
     const maxGear = p.gearRatios.length - 1;
+    const isSmoothEv = p.id === 'bmw-i3-iconic';
     if (this.shiftCooldown <= 0 && speedMs > 1.5) {
       const canUpshift = this.gear < maxGear && (this.holdUpTimer <= 0 || rawGearRpm > p.redlineRpm * 0.95);
       if (canUpshift && rawGearRpm >= upRpm && !overrun) {
         this.gear++;
-        this.shifting = 'up';
-        this.cutTimer = p.shiftTime;
+        this.shifting = isSmoothEv ? 'none' : 'up';
+        // 纯电 i3 原厂声浪不做燃油断油切断，彻底消除 40-60km/h 切音杂音
+        this.cutTimer = isSmoothEv ? 0 : p.shiftTime;
         this.shiftCooldown = Math.max(0.65, p.shiftTime * 4);
-        if (this.mode !== 'eco' && this.load > 0.45 && p.sound.pops > 0.25) {
-          const popMul = this.mode === 'comfort' ? 0.55 : this.mode === 'track' ? 1.25 : 1.0;
-          this.schedulePopBurst(1, (0.85 + this.load * 0.35) * popMul);
+        if (!isSmoothEv && this.mode !== 'eco' && this.load > 0.45 && p.sound.pops > 0.25) {
+          const popMul = this.mode === 'comfort' ? 0.5 : this.mode === 'track' ? 1.05 : 0.85;
+          this.schedulePopBurst(1, (0.72 + this.load * 0.25) * popMul);
         }
       } else if (this.gear > 0) {
         const nextLowRpm = this.wheelRpmToEngineRpm(speedMs, this.gear - 1);
@@ -210,15 +212,16 @@ export class VirtualGearbox {
           (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm);
         if (shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
           this.gear--;
-          this.shifting = 'down';
-          this.blipTimer = this.mode === 'eco' ? 0 : 0.14;
+          this.shifting = isSmoothEv ? 'none' : 'down';
+          this.blipTimer = isSmoothEv || this.mode === 'eco' ? 0 : 0.14;
           this.holdUpTimer = 2.0;
           this.shiftCooldown = 0.65;
-          if (p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
-            this.schedulePopBurst(
-              this.mode === 'track' ? 2 : 1 + (Math.random() < 0.45 ? 1 : 0),
-              this.mode === 'track' ? 1.05 : 0.78
-            );
+          // 降档放炮错峰延后到补油之后再响（避开补油瞬态峰值叠加破音）
+          if (!isSmoothEv && p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
+            this.pendingPops.push({
+              delay: 0.16,
+              strength: this.mode === 'track' ? 0.82 : 0.68
+            });
           }
         }
       }
@@ -255,7 +258,7 @@ export class VirtualGearbox {
       this.limiterPhase = 0;
     }
 
-    const rpmTau = this.shifting !== 'none' ? 0.04 : 0.05;
+    const rpmTau = isSmoothEv ? 0.14 : this.shifting === 'down' ? 0.085 : this.shifting === 'up' ? 0.065 : 0.055;
     this.rpm += (targetRpm - this.rpm) * (1 - Math.exp(-dt / rpmTau));
 
     // 5. 急收油回火上膛与连发触发

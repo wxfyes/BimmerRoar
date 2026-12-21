@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "name": "bmw-i3-iconic-clean-dna",
+  "loops": [
+    {
+      "file": "on_1800.wav",
+      "rpm": 1800,
+      "layer": "on",
+      "gain": 0.96
+    },
+    {
+      "file": "on_3200.wav",
+      "rpm": 3200,
+      "layer": "on",
+      "gain": 1.0
+    },
+    {
+      "file": "on_4800.wav",
+      "rpm": 4800,
+      "layer": "on",
+      "gain": 1.04
+    },
+    {
+      "file": "on_6800.wav",
+      "rpm": 6800,
+      "layer": "on",
+      "gain": 1.04
+    },
+    {
+      "file": "off_2400.wav",
+      "rpm": 2400,
+      "layer": "off",
+      "gain": 0.8
+    },
+    {
+      "file": "off_4400.wav",
+      "rpm": 4400,
+      "layer": "off",
+      "gain": 0.85
+    }
+  ]
+}

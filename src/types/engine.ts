@@ -57,6 +57,9 @@ export interface CarPreset {
   badge: string;
   accent: string;
   kind: EngineKind;
+  /** 对应 /samples/<samplePackId>/manifest.json 的真车多转速层实录采样包 */
+  samplePackId?: string;
+  isRecorded?: boolean;
   cylinders: number;
   idleRpm: number;
   redlineRpm: number;

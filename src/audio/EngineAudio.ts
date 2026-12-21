@@ -1,4 +1,5 @@
 import type { AudioSettings, CarPreset, DriveMode } from '../types/engine';
+import { SampleEngine } from './SampleEngine';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -19,16 +20,6 @@ function makeDriveCurve(drive: number): Float32Array<ArrayBuffer> {
     // 轻微偶次谐波不对称饱和，更像真实金属排气筒声波
     const shifted = x + 0.06 * x * x;
     curve[i] = Math.tanh(shifted * k) / Math.tanh(k);
-  }
-  return curve;
-}
-
-function makeMasterCurve(): Float32Array<ArrayBuffer> {
-  const n = 4096;
-  const curve = new Float32Array(new ArrayBuffer(n * 4));
-  for (let i = 0; i < n; i++) {
-    const x = (i * 2) / (n - 1) - 1;
-    curve[i] = Math.tanh(x * 1.45);
   }
   return curve;
 }
@@ -85,44 +76,74 @@ function createExhaustIR(
   return buf;
 }
 
-/** 增强版真车质感回火放炮：超压金属裂爆 + 72Hz 胸腔重击 + 多段排气管反射尾音 */
+/**
+ * 物理去电子味回火放炮合成：
+ * 彻底移除类似电子鼓的 70Hz 正弦“咚”声，改用非周期排气超压爆震瞬态 + 金属长管多次不规则反射 + 空气激波带通。
+ */
 function createPopBuffers(ctx: AudioContext, preset: CarPreset): AudioBuffer[] {
   const sr = ctx.sampleRate;
   const buffers: AudioBuffer[] = [];
-  const pipeL = preset.sound.exhaustIR.pipeLength;
-  const delaySamples = Math.max(14, Math.round(((2 * pipeL) / 480) * sr));
-  const brightness = preset.sound.exhaustIR.brightness;
+  const pipeL = Math.max(1.8, preset.sound.exhaustIR.pipeLength);
+  const d1 = Math.max(24, Math.round(((2 * pipeL) / 480) * sr));
+  const d2 = Math.max(18, Math.round(((1.15 * pipeL) / 480) * sr));
 
   for (let v = 0; v < 12; v++) {
-    const rand = mulberry32(preset.sound.seed * 37 + v * 997);
-    const dur = 0.2 + rand() * 0.14;
+    const rand = mulberry32(preset.sound.seed * 41 + v * 1013);
+    const dur = 0.14 + rand() * 0.11;
     const len = Math.floor(sr * dur);
     const buf = ctx.createBuffer(1, len, sr);
     const out = buf.getChannelData(0);
-    const comb = new Float32Array(delaySamples);
-    let idx = 0;
-    let lp = 0;
 
-    const crackWidth = 0.001 + rand() * 0.0016;
-    const bodyDecay = 0.032 + rand() * 0.035;
-    const lowFreq = 64 + rand() * 34; // 更深沉的胸腔重低音轰击
+    const comb1 = new Float32Array(d1);
+    const comb2 = new Float32Array(d2);
+    let i1 = 0;
+    let i2 = 0;
+    let lp1 = 0;
+    let lp2 = 0;
+    let hpX = 0;
+    let hpY = 0;
+    let outLp = 0;
+
+    // 每次放炮模拟 1~2 次紧密贴合的未燃混合气微爆（带随机时间差，打破机械规整电子感）
+    const secondHitAt = rand() < 0.45 ? 0.014 + rand() * 0.022 : 99;
+    const snapWidth = 0.0014 + rand() * 0.0018;
+    const blastDecay = 0.016 + rand() * 0.018;
 
     for (let i = 0; i < len; i++) {
       const t = i / sr;
-      const crack = Math.exp(-t / crackWidth) * (rand() * 2 - 1) * 2.3;
-      const tailNoise = Math.exp(-t / bodyDecay) * (rand() * 2 - 1) * 0.78;
-      // 70Hz 胸腔重锤 + 150Hz 排气闷响
-      const thump =
-        Math.exp(-t / 0.044) * Math.sin(2 * Math.PI * lowFreq * t) * 1.25 +
-        Math.exp(-t / 0.022) * Math.sin(2 * Math.PI * (lowFreq * 2.1) * t) * 0.55;
-      const raw = crack + tailNoise + thump;
+      const n1 = rand() * 2 - 1;
+      const n2 = rand() * 2 - 1;
 
-      const delayed = comb[idx];
-      lp = delayed * (0.4 + brightness * 0.32) + lp * (0.6 - brightness * 0.32);
-      comb[idx] = raw + lp * 0.62;
-      idx = (idx + 1) % delaySamples;
+      // 主空气激波（非对称负压回弹 + 宽频爆裂噪声，绝不使用纯正弦波）
+      const env1 = Math.exp(-t / snapWidth);
+      const envTail = Math.exp(-t / blastDecay);
+      let raw = (n1 * 2.4 * env1 + n2 * 1.15 * envTail) * (1 - 0.35 * Math.exp(-t / 0.004));
 
-      out[i] = Math.tanh((raw * 0.52 + lp * 0.8) * 2.05) * 0.92;
+      if (t >= secondHitAt) {
+        const dt2 = t - secondHitAt;
+        raw += (rand() * 2 - 1) * 1.6 * Math.exp(-dt2 / (snapWidth * 1.2));
+      }
+
+      // 高通 45Hz 去直流沉闷糊音
+      const hp = raw - hpX + 0.988 * hpY;
+      hpX = raw;
+      hpY = hp;
+
+      // 双段不锈钢排气管腔体阻尼反射（营造真实干脆的金属管壁“啪-轰”质感）
+      const del1 = comb1[i1];
+      lp1 = del1 * 0.42 + lp1 * 0.58;
+      comb1[i1] = hp + lp1 * 0.56;
+      i1 = (i1 + 1) % d1;
+
+      const del2 = comb2[i2];
+      lp2 = del2 * 0.52 + lp2 * 0.48;
+      comb2[i2] = hp * 0.7 + lp2 * 0.44;
+      i2 = (i2 + 1) % d2;
+
+      const mixed = hp * 0.48 + lp1 * 0.64 + lp2 * 0.42;
+      // 柔和低通裁掉 >2.4kHz 的塑料静电滋啦感，保留真实厚实爆裂感
+      outLp += 0.34 * (mixed - outLp);
+      out[i] = Math.tanh(outLp * 2.35) * 0.9;
     }
     buffers.push(buf);
   }
@@ -250,7 +271,10 @@ export class EngineAudio {
   private firingEQ: BiquadFilterNode | null = null;
   private bodyEQ: BiquadFilterNode | null = null;
   private throatEQ: BiquadFilterNode | null = null;
+  private midScoopEQ: BiquadFilterNode | null = null; // 汽车大消音鼓中频挖坑（去雅马哈摩托鼻音）
   private harshCutLP: BiquadFilterNode | null = null;
+  private sampleEngine: SampleEngine | null = null;
+  private sampleStatusMsg: string | null = null;
   private dryGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
   private convolver: ConvolverNode | null = null;
@@ -299,6 +323,8 @@ export class EngineAudio {
   private noiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private popBuffers: AudioBuffer[] = [];
+  private realPopBuffers: AudioBuffer[] = []; // 真车宝马 M4 GTS Fi 排气实录放炮采样池
+  private realPopsLoaded = false;
   private preset: CarPreset;
   private settings: AudioSettings;
 
@@ -325,6 +351,14 @@ export class EngineAudio {
 
   public isWorkletActive(): boolean {
     return this.workletReady;
+  }
+
+  public isUsingRealSample(): boolean {
+    return Boolean(this.sampleEngine && this.sampleEngine.isReadyFor(this.preset.samplePackId));
+  }
+
+  public getSampleStatus(): string | null {
+    return this.sampleStatusMsg;
   }
 
   public getAudioState(): string {
@@ -451,6 +485,7 @@ export class EngineAudio {
 
   public setSettings(settings: AudioSettings): void {
     this.settings = settings;
+    this.workletNode?.port.postMessage({ type: 'pops', enabled: settings.popsEnabled });
   }
 
   private async buildGraph(ctx: AudioContext): Promise<void> {
@@ -533,19 +568,27 @@ export class EngineAudio {
     this.throatEQ = ctx.createBiquadFilter();
     this.throatEQ.type = 'peaking';
     this.throatEQ.Q.value = 1.4;
-    this.throatEQ.frequency.value = 220;
-    this.throatEQ.gain.value = 4.5;
+    this.throatEQ.frequency.value = 210;
+    this.throatEQ.gain.value = 4.2;
+
+    // 汽车大消音鼓特征凹陷：挖掉 880Hz 附近的摩托车尖细鼻音，瞬间变成厚重宽阔的大排量汽车感
+    this.midScoopEQ = ctx.createBiquadFilter();
+    this.midScoopEQ.type = 'peaking';
+    this.midScoopEQ.frequency.value = 880;
+    this.midScoopEQ.Q.value = 0.85;
+    this.midScoopEQ.gain.value = -5.5;
 
     this.harshCutLP = ctx.createBiquadFilter();
     this.harshCutLP.type = 'lowpass';
-    this.harshCutLP.frequency.value = 4200;
+    this.harshCutLP.frequency.value = 3400;
     this.harshCutLP.Q.value = 0.7;
 
     this.onGain.connect(this.firingEQ);
     this.offGain.connect(this.firingEQ);
     this.firingEQ.connect(this.bodyEQ);
     this.bodyEQ.connect(this.throatEQ);
-    this.throatEQ.connect(this.harshCutLP);
+    this.throatEQ.connect(this.midScoopEQ);
+    this.midScoopEQ.connect(this.harshCutLP);
 
     // 排气管干湿卷积混响
     this.dryGain = ctx.createGain();
@@ -727,33 +770,45 @@ export class EngineAudio {
     this.scGain.connect(this.mainComp);
     this.jetMasterBus.connect(this.mainComp);
 
+    // 挂载多转速层真车实录采样引擎（输出直接进入主压缩总线，享受随车速增益、防破音与低音炮协同）
+    this.sampleEngine = new SampleEngine(ctx, this.mainComp, (msg) => {
+      this.sampleStatusMsg = msg;
+    });
+
+    // 异步加载 8 段真车宝马 M4 GTS Fi 排气实录放炮采样（彻底取代合成电子回火）
+    void this.loadRealPopSamples(ctx);
+
     this.speedBoostGain = ctx.createGain();
     this.speedBoostGain.gain.value = 1.0;
     this.mainComp.connect(this.speedBoostGain);
 
     this.limiterComp = ctx.createDynamicsCompressor();
-    this.limiterComp.threshold.value = -2.5;
-    this.limiterComp.knee.value = 2;
-    this.limiterComp.ratio.value = 20;
-    this.limiterComp.attack.value = 0.001;
-    this.limiterComp.release.value = 0.08;
+    this.limiterComp.threshold.value = -6;
+    this.limiterComp.knee.value = 6;
+    this.limiterComp.ratio.value = 16;
+    this.limiterComp.attack.value = 0.002;
+    this.limiterComp.release.value = 0.12;
 
     this.speedBoostGain.connect(this.limiterComp);
 
+    // 回火总线经柔和低通滤波（去除刺耳高频毛刺）并留足动态净空，绝不与引擎叠加爆音破音
+    const popSmoothLP = ctx.createBiquadFilter();
+    popSmoothLP.type = 'lowpass';
+    popSmoothLP.frequency.value = 3400;
+    popSmoothLP.Q.value = 0.7;
     this.popBus = ctx.createGain();
-    this.popBus.gain.value = 1.15;
-    this.popBus.connect(this.limiterComp);
+    this.popBus.gain.value = 0.54;
+    this.popBus.connect(popSmoothLP);
+    popSmoothLP.connect(this.limiterComp);
 
+    // 充足净空的干净透明母带限幅输出（绝不过载破音）
     const preMaster = ctx.createGain();
-    preMaster.gain.value = 0.62;
-    const masterShaper = ctx.createWaveShaper();
-    masterShaper.curve = makeMasterCurve();
+    preMaster.gain.value = 0.64;
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0.0001;
 
     this.limiterComp.connect(preMaster);
-    preMaster.connect(masterShaper);
-    masterShaper.connect(this.masterGain);
+    preMaster.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
 
     // 启动常驻源
@@ -785,6 +840,7 @@ export class EngineAudio {
           ...s.pulse
         }
       });
+      this.workletNode.port.postMessage({ type: 'pops', enabled: this.settings.popsEnabled });
     }
 
     const wave = buildPeriodicWave(this.ctx, p);
@@ -818,6 +874,16 @@ export class EngineAudio {
     }
 
     this.popBuffers = createPopBuffers(this.ctx, p);
+
+    // 若该车型带有真车实录采样包，立即异步加载并无缝接管引擎声音；否则关闭采样通道
+    if (this.sampleEngine) {
+      if (p.samplePackId) {
+        void this.sampleEngine.loadPack(p.samplePackId);
+      } else {
+        this.sampleEngine.stopActive();
+        this.sampleStatusMsg = null;
+      }
+    }
   }
 
   /** BMW IconicSounds 专属开机科幻渐强和弦（模拟按宝马蓝色启动键的声音） */
@@ -881,23 +947,55 @@ export class EngineAudio {
     this.starterFlareTimer = 0.78;
   }
 
-  /** 触发单次排气管回火放炮 */
+  private async loadRealPopSamples(ctx: AudioContext): Promise<void> {
+    if (this.realPopsLoaded) return;
+    try {
+      const res = await fetch('/samples/pops/manifest.json');
+      if (!res.ok) return;
+      const manifest = (await res.json()) as { files?: string[] };
+      if (!Array.isArray(manifest.files) || manifest.files.length === 0) return;
+      const decoded = await Promise.all(
+        manifest.files.map(async (f) => {
+          const r = await fetch(`/samples/pops/${f}`);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const arr = await r.arrayBuffer();
+          return ctx.decodeAudioData(arr);
+        })
+      );
+      this.realPopBuffers = decoded;
+      this.realPopsLoaded = true;
+    } catch {
+      // 加载失败时静默使用物理回火兜底
+    }
+  }
+
+  /** 触发单次排气管回火放炮（优先使用 100% 真车宝马 M4 GTS 实录采样！） */
   public triggerPop(strength = 1.0): void {
     if (!this.ctx || !this.popBus || !this.running || !this.settings.popsEnabled) return;
-    if (this.preset.kind === 'ev-jet' || this.popBuffers.length === 0) return;
+    if (this.preset.kind === 'ev-jet') return;
 
-    const buf = this.popBuffers[Math.floor(Math.random() * this.popBuffers.length)];
+    const pool = this.realPopBuffers.length > 0 ? this.realPopBuffers : this.popBuffers;
+    if (pool.length === 0) return;
+
+    const buf = pool[Math.floor(Math.random() * pool.length)];
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
-    src.playbackRate.value = 0.84 + Math.random() * 0.26 + this.settings.tone * 0.1;
+    // 真实回火采样做极克制的音高微变化（±8%），既每声不重样又不失真变电子味
+    const rateRange = this.realPopBuffers.length > 0 ? 0.16 : 0.26;
+    const rateBase = this.realPopBuffers.length > 0 ? 0.92 : 0.84;
+    src.playbackRate.value = rateBase + Math.random() * rateRange + this.settings.tone * 0.08;
 
+    const now = this.ctx.currentTime;
     const g = this.ctx.createGain();
-    const intensityScale = 0.6 + this.settings.intensity * 0.8;
-    g.gain.value = Math.min(1.65, this.preset.sound.pops * strength * intensityScale);
+    const intensityScale = 0.42 + this.settings.intensity * 0.42;
+    const targetGain = Math.min(0.78, this.preset.sound.pops * strength * intensityScale);
+    // 10ms 极柔起音包络，防止与引擎低频同相叠加瞬时打穿扬声器破音
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(targetGain, now + 0.01);
 
     src.connect(g);
     g.connect(this.popBus);
-    src.start();
+    src.start(now);
   }
 
   /** 触发涡轮泄压阀（BOV） */
@@ -1094,8 +1192,88 @@ export class EngineAudio {
     }
 
     // =========================================================================
-    // 模式 B：燃油物理逐缸建模引擎 (kind === 'combustion')
+    // 模式 B：真车多转速层实录采样引擎优先接管 (samplePackId 已就绪时)
     // =========================================================================
+    const usingSample = Boolean(this.sampleEngine && this.sampleEngine.isReadyFor(p.samplePackId));
+    if (usingSample && this.sampleEngine) {
+      // 关闭合成引擎底噪，仅保留真车采样 + 轻柔低音炮补底 + 真实涡轮/泄压阀/回火
+      this.jetMasterBus?.gain.setTargetAtTime(0.0001, now, 0.03);
+      this.engineLevel?.gain.setTargetAtTime(0.0001, now, 0.03);
+      this.intakeGain?.gain.setTargetAtTime(0.0001, now, 0.03);
+      this.scGain?.gain.setTargetAtTime(0.0001, now, 0.03);
+      if (this.workletNode) {
+        this.workletNode.parameters.get('rpm')?.setTargetAtTime(0, now, 0.03);
+      }
+
+      let rpm = rpmInput;
+      let load = loadInput;
+      if (this.starterFlareTimer > 0) {
+        this.starterFlareTimer = Math.max(0, this.starterFlareTimer - dt);
+        const flare = Math.sin((this.starterFlareTimer / 0.78) * Math.PI);
+        rpm = Math.max(rpm, p.idleRpm * (1 + 1.45 * flare));
+        load = Math.max(load, 0.45 * flare);
+      }
+
+      const rpmNorm = Math.max(
+        0,
+        Math.min(1, (rpm - p.idleRpm) / Math.max(1000, p.redlineRpm - p.idleRpm))
+      );
+
+      // 涡轮泄压状态机照样生效（给 765LT / 911 Turbo S 增加泄压阀细节）
+      const targetBoost = s.turbo > 0 ? Math.max(0, Math.min(1, load * rpmNorm * 1.35)) : 0;
+      const boostTau = targetBoost > this.boost ? 0.52 : 0.18;
+      this.boost += (targetBoost - this.boost) * (1 - Math.exp(-dt / boostTau));
+      let bovFired = false;
+      if (this.lastLoad - load > 0.25 && this.boost > 0.32 && s.blowOff > 0) {
+        this.triggerBlowOff(this.boost);
+        this.boost *= 0.3;
+        bovFired = true;
+      }
+      this.lastLoad = load;
+
+      const toneScale = Math.pow(2, cfg.tone * 0.55);
+      const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.42);
+      const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.38);
+
+      const sampleCutoff = Math.min(
+        5800,
+        (1400 + 4200 * (0.35 + 0.65 * load) * (0.42 + 0.58 * rpmNorm)) * toneScale * valveCutoffScale
+      );
+      const sampleLevel =
+        s.gain *
+        0.68 *
+        valveLevelScale *
+        (p.id === 'bmw-i3-iconic'
+          ? Math.max(0.05, Math.min(1, speedKmh / 10 + Math.max(0, load - 0.06) * 1.35)) *
+            (0.32 + 0.36 * rpmNorm + 0.48 * load)
+          : 0.42 + 0.28 * rpmNorm + 0.36 * load) *
+        (0.75 + 0.28 * cfg.intensity);
+      const lowShelfDb = (cfg.subBass * 3.8 - 0.5) * Math.min(1.1, modeSpec.sub);
+
+      this.sampleEngine.update(rpm, load, overrun, sampleLevel, sampleCutoff, lowShelfDb);
+
+      // 叠加极克制的车载座椅低音炮共鸣衬托真车排气厚度（留足净空绝不爆低音）
+      const firingFreq = (rpm / 120) * p.cylinders;
+      let subFreq = firingFreq;
+      while (subFreq > 100) subFreq *= 0.5;
+      while (subFreq < 44) subFreq *= 2;
+      this.subOsc1?.frequency.setTargetAtTime(subFreq, now, 0.03);
+      this.subOsc2?.frequency.setTargetAtTime(subFreq * 0.5 < 34 ? subFreq * 1.5 : subFreq * 0.5, now, 0.03);
+      this.subGain?.gain.setTargetAtTime(
+        cfg.subBass * Math.min(1.1, modeSpec.sub) * 0.1 * (0.25 + 0.75 * load) * (1 - this.cruiseCalm * 0.4),
+        now,
+        0.04
+      );
+      this.turboOsc?.frequency.setTargetAtTime(1700 + this.boost * 5600, now, 0.04);
+      this.turboGain?.gain.setTargetAtTime(s.turbo * this.boost * 0.035, now, 0.04);
+
+      return { bovFired };
+    }
+
+    // =========================================================================
+    // 模式 C：燃油物理逐缸建模引擎 (无外部采样或采样加载过渡中)
+    // =========================================================================
+    this.sampleEngine?.update(rpmInput, loadInput, overrun, 0.0001, 2000, 0);
     this.jetMasterBus?.gain.setTargetAtTime(0.0001, now, 0.04);
 
     let rpm = rpmInput;
@@ -1231,6 +1409,7 @@ export class EngineAudio {
 
   public dispose(): void {
     this.stop();
+    this.sampleEngine?.dispose();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
