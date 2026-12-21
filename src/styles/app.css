@@ -791,3 +791,39 @@ body,
   height: 20px;
   accent-color: var(--m-cyan);
 }
+
+.blackout-overlay {
+  position: fixed;
+  inset: 0;
+  background: #000000;
+  z-index: 99;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.blackout-hud {
+  text-align: center;
+  opacity: 0.28;
+}
+
+.blackout-speed {
+  font-size: 76px;
+  font-weight: 800;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.blackout-meta {
+  margin-top: 8px;
+  font-size: 16px;
+  color: #9aa7bd;
+}
+
+.blackout-tip {
+  margin-top: 28px;
+  font-size: 12px;
+  color: #6b7688;
+}

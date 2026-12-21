@@ -5,6 +5,7 @@ import {
   Gauge,
   Maximize2,
   Minimize2,
+  Moon,
   Navigation,
   Play,
   Power,
@@ -31,9 +32,10 @@ import type {
 const STORAGE_KEY = 'bimmer-roar-state-v1';
 
 const DEFAULT_SETTINGS: AudioSettings = {
-  volume: 0.82,
-  intensity: 0.7,
-  tone: 0,
+  volume: 0.85,
+  subBass: 0.85,
+  intensity: 0.75,
+  tone: -0.15,
   popsEnabled: true,
   speedBoost: true,
   idleMute: false,
@@ -79,6 +81,7 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AudioSettings>(saved.settings);
   const [running, setRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [blackoutMode, setBlackoutMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [statusText, setStatusText] = useState('演示模式就绪（点击点火开关体验）');
   const [errorToast, setErrorToast] = useState<string | null>(null);
@@ -307,17 +310,14 @@ export const App: React.FC = () => {
     };
   }, [sourceType]);
 
-  // 50Hz 核心引擎主循环 + 30Hz UI 节流刷新
+  // 50Hz 核心引擎主循环 + iOS 锁屏原生后台定时器桥接 (window.__bimmerNativeTick)
   useEffect(() => {
     let lastTick = performance.now();
     let lastUiRender = 0;
 
-    const timer = window.setInterval(() => {
-      const now = performance.now();
-      const dt = Math.min(0.08, Math.max(0.005, (now - lastTick) / 1000));
-      lastTick = now;
-
+    const stepEngine = (dt: number, isNativeBg = false) => {
       if (!runningRef.current || !audioRef.current || !gearboxRef.current) return;
+      const now = performance.now();
 
       const sample = activeProviderRef.current.sample(dt);
       const nextSnap = gearboxRef.current.step(sample, settingsRef.current, dt, (strength) => {
@@ -335,7 +335,6 @@ export const App: React.FC = () => {
         gearboxRef.current.notifyBov();
       }
 
-      // 0-100 km/h 自动加速测速
       if (nextSnap.speedKmh < 1.5) {
         armedForRunRef.current = true;
         runStartPerfRef.current = null;
@@ -349,15 +348,13 @@ export const App: React.FC = () => {
         runStartPerfRef.current = null;
       }
 
-      // 回火视觉闪光
-      if (nextSnap.popTrigger !== lastPopCountRef.current) {
+      if (!isNativeBg && nextSnap.popTrigger !== lastPopCountRef.current) {
         lastPopCountRef.current = nextSnap.popTrigger;
         setPopFlash(true);
         window.setTimeout(() => setPopFlash(false), 140);
       }
 
-      // 30Hz 节流刷新 React UI
-      if (now - lastUiRender >= 33) {
+      if (!isNativeBg && now - lastUiRender >= 33) {
         lastUiRender = now;
         setSnap(nextSnap);
         setStatusText(activeProviderRef.current.getStatus());
@@ -366,9 +363,25 @@ export const App: React.FC = () => {
           setLiveZeroTo100((now - runStartPerfRef.current) / 1000);
         }
       }
+    };
+
+    // 暴露给 iOS 原生 AppDelegate 后台定时器和 CoreLocation 回调，锁屏时持续同步油门与换挡
+    window.__bimmerNativeTick = (dt: number) => {
+      const clampedDt = Math.min(0.12, Math.max(0.01, dt || 0.05));
+      stepEngine(clampedDt, true);
+    };
+
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.08, Math.max(0.005, (now - lastTick) / 1000));
+      lastTick = now;
+      stepEngine(dt, false);
     }, 20);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      window.__bimmerNativeTick = undefined;
+    };
   }, []);
 
   const toggleFullscreen = useCallback(async () => {
@@ -398,6 +411,15 @@ export const App: React.FC = () => {
         </div>
 
         <div className="top-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setBlackoutMode(true)}
+            aria-label="暗黑息屏驾驶"
+            title="暗黑息屏省电模式"
+          >
+            <Moon size={18} />
+          </button>
           <button
             type="button"
             className="icon-btn"
@@ -633,6 +655,21 @@ export const App: React.FC = () => {
 
               <label className="slider-field">
                 <div className="field-row">
+                  <span>低音炮重低音（宝马座椅低频浑厚度）</span>
+                  <strong>{Math.round(settings.subBass * 100)}%</strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={settings.subBass}
+                  onChange={(e) => setSettings((s) => ({ ...s, subBass: Number(e.target.value) }))}
+                />
+              </label>
+
+              <label className="slider-field">
+                <div className="field-row">
                   <span>声浪激烈程度（油门敏锐度 & 回火密度）</span>
                   <strong>{Math.round(settings.intensity * 100)}%</strong>
                 </div>
@@ -726,6 +763,19 @@ export const App: React.FC = () => {
                 </label>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* OLED 纯黑极暗省电驾驶遮罩（防夜间刺眼且永不中断后台同步） */}
+      {blackoutMode && (
+        <div className="blackout-overlay" onClick={() => setBlackoutMode(false)}>
+          <div className="blackout-hud">
+            <div className="blackout-speed">{Math.round(snap.speedKmh)}</div>
+            <div className="blackout-meta">
+              {preset.kind === 'ev-jet' ? 'EV' : `M${snap.gear}`} · {Math.round(snap.rpm)} RPM
+            </div>
+            <div className="blackout-tip">暗黑省电驾驶中 · 轻触屏幕任意位置退出</div>
           </div>
         </div>
       )}

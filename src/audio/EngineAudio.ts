@@ -13,10 +13,12 @@ function mulberry32(seed: number): () => number {
 function makeDriveCurve(drive: number): Float32Array<ArrayBuffer> {
   const n = 2048;
   const curve = new Float32Array(new ArrayBuffer(n * 4));
-  const k = 1.2 + drive * 6.5;
+  const k = 1.4 + drive * 6.8;
   for (let i = 0; i < n; i++) {
     const x = (i * 2) / (n - 1) - 1;
-    curve[i] = Math.tanh(x * k) / Math.tanh(k);
+    // 轻微偶次谐波不对称饱和，更像真实金属排气筒声波
+    const shifted = x + 0.06 * x * x;
+    curve[i] = Math.tanh(shifted * k) / Math.tanh(k);
   }
   return curve;
 }
@@ -31,7 +33,7 @@ function makeMasterCurve(): Float32Array<ArrayBuffer> {
   return curve;
 }
 
-function createNoiseBuffer(ctx: AudioContext, seconds = 2): AudioBuffer {
+function createNoiseBuffer(ctx: AudioContext, seconds = 2.5): AudioBuffer {
   const len = Math.floor(ctx.sampleRate * seconds);
   const buf = ctx.createBuffer(1, len, ctx.sampleRate);
   const data = buf.getChannelData(0);
@@ -53,48 +55,47 @@ function createExhaustIR(
   const data = buf.getChannelData(0);
   const rand = mulberry32(seed ^ 0x9e3779b9);
 
-  // 高温排气驻波模态频率 (240/L, 480/L, 720/L)
   const f1 = 240 / pipeLength;
   const f2 = 480 / pipeLength;
   const f3 = 720 / pipeLength;
 
   let lp = 0;
-  const alpha = 0.14 + brightness * 0.52;
+  const alpha = 0.12 + brightness * 0.48;
   let energy = 0;
 
   for (let i = 0; i < len; i++) {
     const t = i / ctx.sampleRate;
-    const env = Math.exp(-t / (decay * 0.28));
+    const env = Math.exp(-t / (decay * 0.3));
     const white = rand() * 2 - 1;
     lp = lp + alpha * (white - lp);
     const modal =
-      0.5 * Math.sin(2 * Math.PI * f1 * t) +
-      0.32 * Math.sin(2 * Math.PI * f2 * t) +
+      0.52 * Math.sin(2 * Math.PI * f1 * t) +
+      0.3 * Math.sin(2 * Math.PI * f2 * t) +
       0.18 * Math.sin(2 * Math.PI * f3 * t);
-    const s = (lp * 0.72 + modal * 0.28) * env;
+    const s = (lp * 0.68 + modal * 0.32) * env;
     data[i] = s;
     energy += s * s;
   }
 
-  // RMS 归一化，避免不同车型卷积音量漂移
   const rms = Math.sqrt(energy / len) || 1;
-  const norm = 0.26 / rms;
+  const norm = 0.28 / rms;
   for (let i = 0; i < len; i++) {
     data[i] *= norm;
   }
   return buf;
 }
 
+/** 增强版真车质感回火放炮：超压金属裂爆 + 72Hz 胸腔重击 + 多段排气管反射尾音 */
 function createPopBuffers(ctx: AudioContext, preset: CarPreset): AudioBuffer[] {
   const sr = ctx.sampleRate;
   const buffers: AudioBuffer[] = [];
   const pipeL = preset.sound.exhaustIR.pipeLength;
-  const delaySamples = Math.max(12, Math.round(((2 * pipeL) / 480) * sr));
+  const delaySamples = Math.max(14, Math.round(((2 * pipeL) / 480) * sr));
   const brightness = preset.sound.exhaustIR.brightness;
 
-  for (let v = 0; v < 10; v++) {
-    const rand = mulberry32(preset.sound.seed * 31 + v * 997);
-    const dur = 0.16 + rand() * 0.12;
+  for (let v = 0; v < 12; v++) {
+    const rand = mulberry32(preset.sound.seed * 37 + v * 997);
+    const dur = 0.2 + rand() * 0.14;
     const len = Math.floor(sr * dur);
     const buf = ctx.createBuffer(1, len, sr);
     const out = buf.getChannelData(0);
@@ -102,24 +103,26 @@ function createPopBuffers(ctx: AudioContext, preset: CarPreset): AudioBuffer[] {
     let idx = 0;
     let lp = 0;
 
-    const crackWidth = 0.0012 + rand() * 0.0018;
-    const bodyDecay = 0.025 + rand() * 0.03;
-    const lowFreq = 85 + rand() * 55;
+    const crackWidth = 0.001 + rand() * 0.0016;
+    const bodyDecay = 0.032 + rand() * 0.035;
+    const lowFreq = 64 + rand() * 34; // 更深沉的胸腔重低音轰击
 
     for (let i = 0; i < len; i++) {
       const t = i / sr;
-      // 爆裂冲击脉冲 + 低频排气轰击
-      const impulse = Math.exp(-t / crackWidth) * (rand() * 2 - 1) * 2.1;
-      const tailNoise = Math.exp(-t / bodyDecay) * (rand() * 2 - 1) * 0.85;
-      const thump = Math.exp(-t / 0.032) * Math.sin(2 * Math.PI * lowFreq * t) * 0.9;
-      const raw = impulse + tailNoise + thump;
+      const crack = Math.exp(-t / crackWidth) * (rand() * 2 - 1) * 2.3;
+      const tailNoise = Math.exp(-t / bodyDecay) * (rand() * 2 - 1) * 0.78;
+      // 70Hz 胸腔重锤 + 150Hz 排气闷响
+      const thump =
+        Math.exp(-t / 0.044) * Math.sin(2 * Math.PI * lowFreq * t) * 1.25 +
+        Math.exp(-t / 0.022) * Math.sin(2 * Math.PI * (lowFreq * 2.1) * t) * 0.55;
+      const raw = crack + tailNoise + thump;
 
       const delayed = comb[idx];
-      lp = delayed * (0.45 + brightness * 0.35) + lp * (0.55 - brightness * 0.35);
-      comb[idx] = raw + lp * 0.56;
+      lp = delayed * (0.4 + brightness * 0.32) + lp * (0.6 - brightness * 0.32);
+      comb[idx] = raw + lp * 0.62;
       idx = (idx + 1) % delaySamples;
 
-      out[i] = Math.tanh((raw * 0.55 + lp * 0.72) * 1.9) * 0.88;
+      out[i] = Math.tanh((raw * 0.52 + lp * 0.8) * 2.05) * 0.92;
     }
     buffers.push(buf);
   }
@@ -138,12 +141,14 @@ function buildPeriodicWave(ctx: AudioContext, preset: CarPreset): PeriodicWave {
     let amp = 0;
     if (k % cylinders === 0) {
       const order = k / cylinders;
-      amp = 1 / Math.pow(order, rolloff);
+      // 强化第 1、2 阶低频基音能量，使低转速更浑厚
+      const lowBoost = order <= 2 ? 1.55 : 1.0;
+      amp = lowBoost / Math.pow(order, rolloff);
     } else if ((k * 2) % cylinders === 0) {
       const order = (k * 2) / cylinders;
-      amp = (halfOrder * 0.65) / Math.pow(order, rolloff + 0.15);
+      amp = (halfOrder * 0.85) / Math.pow(order, rolloff + 0.12);
     } else {
-      amp = (irregularity * 0.24) / Math.pow(k / cylinders + 0.5, rolloff + 0.4);
+      amp = (irregularity * 0.22) / Math.pow(k / cylinders + 0.5, rolloff + 0.45);
     }
     const phase = rand() * Math.PI * 2;
     real[k] = amp * Math.cos(phase);
@@ -156,7 +161,7 @@ function buildPeriodicWave(ctx: AudioContext, preset: CarPreset): PeriodicWave {
 /** 生成极短静音 WAV Data URL，用于唤醒 iOS / 无线 CarPlay 的媒体音频输出路由 */
 function createSilentWavUrl(): string {
   const sampleRate = 8000;
-  const numSamples = 4000; // 0.5 秒静音
+  const numSamples = 4000;
   const buffer = new ArrayBuffer(44 + numSamples * 2);
   const view = new DataView(buffer);
   const writeStr = (offset: number, s: string) => {
@@ -188,6 +193,7 @@ export class EngineAudio {
   private workletReady = false;
   private workletNode: AudioWorkletNode | null = null;
 
+  // 燃油机核心链路
   private oscA: OscillatorNode | null = null;
   private oscB: OscillatorNode | null = null;
   private oscMix: GainNode | null = null;
@@ -203,12 +209,21 @@ export class EngineAudio {
 
   private firingEQ: BiquadFilterNode | null = null;
   private bodyEQ: BiquadFilterNode | null = null;
+  private throatEQ: BiquadFilterNode | null = null;
+  private harshCutLP: BiquadFilterNode | null = null;
   private dryGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
   private convolver: ConvolverNode | null = null;
   private highpass: BiquadFilterNode | null = null;
   private engineLevel: GainNode | null = null;
 
+  // 车载低音炮次谐波通道 (42~115Hz 宝马座椅下低音炮黄金带)
+  private subOsc1: OscillatorNode | null = null;
+  private subOsc2: OscillatorNode | null = null;
+  private subLP: BiquadFilterNode | null = null;
+  private subGain: GainNode | null = null;
+
+  // 进气/涡轮/机增
   private intakeFilter: BiquadFilterNode | null = null;
   private intakeGain: GainNode | null = null;
   private turboOsc: OscillatorNode | null = null;
@@ -217,6 +232,19 @@ export class EngineAudio {
   private scFilter: BiquadFilterNode | null = null;
   private scGain: GainNode | null = null;
 
+  // 纯电科幻起飞 / 汉斯·季默 IconicSounds 专属合成通道
+  private jetChordOscs: OscillatorNode[] = [];
+  private jetChordFilter: BiquadFilterNode | null = null;
+  private jetChordGain: GainNode | null = null;
+  private jetNoiseFilter: BiquadFilterNode | null = null;
+  private jetNoiseGain: GainNode | null = null;
+  private jetWhineOsc: OscillatorNode | null = null;
+  private jetWhineGain: GainNode | null = null;
+  private jetSubOsc: OscillatorNode | null = null;
+  private jetSubGain: GainNode | null = null;
+  private jetMasterBus: GainNode | null = null;
+
+  // 混音总控与防破音限幅
   private mainComp: DynamicsCompressorNode | null = null;
   private speedBoostGain: GainNode | null = null;
   private popBus: GainNode | null = null;
@@ -256,7 +284,6 @@ export class EngineAudio {
   }
 
   private configureAudioSession(): void {
-    // 使用 playback 模式：无视 iPhone 侧边静音键，并正确路由到无线 CarPlay / 蓝牙车载音响
     const nav = navigator as Navigator & { audioSession?: { type: string } };
     try {
       if (nav.audioSession) {
@@ -278,9 +305,7 @@ export class EngineAudio {
         el.setAttribute('webkit-playsinline', 'true');
         this.keepAliveAudio = el;
       }
-      void this.keepAliveAudio.play().catch(() => {
-        // 忽略自动播放策略拦截
-      });
+      void this.keepAliveAudio.play().catch(() => {});
     } catch {
       // 忽略
     }
@@ -296,17 +321,18 @@ export class EngineAudio {
 
   public async start(playIgnition = true): Promise<void> {
     this.configureAudioSession();
-    // 1. 在任何 await 之前（用户点击同步栈内）唤醒 iOS / CarPlay 媒体路由
     this.startCarPlayKeepAlive();
 
     let needBuild = false;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx({ latencyHint: 'interactive' });
       needBuild = true;
     }
 
-    // 2. 必须在任何 await 之前同步调用 resume() + 播放 1-sample 静音帧，防止 iOS WKWebView 丢失用户手势导致永久 suspended
+    // 在任何 await 之前同步解锁 iOS WKWebView AudioContext
     try {
       const unlockBuf = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
       const unlockSrc = this.ctx.createBufferSource();
@@ -316,7 +342,8 @@ export class EngineAudio {
     } catch {
       // 忽略
     }
-    const resumePromise = this.ctx.state === 'suspended' ? this.ctx.resume().catch(() => undefined) : Promise.resolve();
+    const resumePromise =
+      this.ctx.state === 'suspended' ? this.ctx.resume().catch(() => undefined) : Promise.resolve();
 
     if (needBuild) {
       await this.buildGraph(this.ctx);
@@ -336,7 +363,11 @@ export class EngineAudio {
     this.masterGain?.gain.setTargetAtTime(this.settings.volume, now, 0.06);
 
     if (playIgnition) {
-      this.playStarter();
+      if (this.preset.kind === 'ev-jet') {
+        this.playEvBootChime();
+      } else {
+        this.playStarter();
+      }
     }
   }
 
@@ -348,7 +379,7 @@ export class EngineAudio {
         try {
           await this.ctx.resume();
         } catch {
-          // 忽略后台自动恢复失败
+          // 忽略
         }
       }
     }
@@ -377,7 +408,6 @@ export class EngineAudio {
   private async buildGraph(ctx: AudioContext): Promise<void> {
     this.noiseBuffer = createNoiseBuffer(ctx, 2.5);
 
-    // 尝试加载独立音频线程 AudioWorklet
     if (ctx.audioWorklet) {
       try {
         await ctx.audioWorklet.addModule('/worklets/engine-processor.js');
@@ -396,32 +426,29 @@ export class EngineAudio {
       }
     }
 
-    // 谐波双振荡器（Worklet 可用时做 0.16 厚度垫底，不支持 Worklet 时自动 1.0 全权降级）
+    // --- 燃油引擎链路 ---
     this.oscA = ctx.createOscillator();
     this.oscB = ctx.createOscillator();
     const bankBGain = ctx.createGain();
-    bankBGain.gain.value = 0.55;
+    bankBGain.gain.value = 0.6;
     this.oscMix = ctx.createGain();
-    this.oscMix.gain.value = this.workletReady ? 0.16 : 0.95;
+    this.oscMix.gain.value = this.workletReady ? 0.24 : 0.98;
 
     this.oscA.connect(this.oscMix);
     this.oscB.connect(bankBGain);
     bankBGain.connect(this.oscMix);
 
     this.preGain = ctx.createGain();
-    this.preGain.gain.value = 1.0;
-
+    this.preGain.gain.value = 1.05;
     if (this.workletNode) {
       this.workletNode.connect(this.preGain);
     }
     this.oscMix.connect(this.preGain);
 
-    // 软失真饱和
     this.driveShaper = ctx.createWaveShaper();
     this.driveShaper.oversample = '2x';
     this.preGain.connect(this.driveShaper);
 
-    // 双路给油/收油低通滤波
     this.onExhaust = ctx.createBiquadFilter();
     this.onExhaust.type = 'lowpass';
     this.offExhaust = ctx.createBiquadFilter();
@@ -432,9 +459,8 @@ export class EngineAudio {
     this.onGain.gain.value = 0.7;
     this.offGain.gain.value = 0.3;
 
-    // 收油半阶次咕噜声
     this.burbleOsc = ctx.createOscillator();
-    this.burbleOsc.type = 'sine';
+    this.burbleOsc.type = 'triangle';
     this.burbleGain = ctx.createGain();
     this.burbleGain.gain.value = 0;
     this.burbleOsc.connect(this.burbleGain);
@@ -445,19 +471,32 @@ export class EngineAudio {
     this.onExhaust.connect(this.onGain);
     this.offExhaust.connect(this.offGain);
 
-    // 点火基频增强 + 排气腔体共鸣
+    // 点火基频增强 + 排气腔体低频 + 排气喉音共鸣 + 刺耳高频柔化
     this.firingEQ = ctx.createBiquadFilter();
     this.firingEQ.type = 'peaking';
-    this.firingEQ.Q.value = 1.8;
-    this.firingEQ.gain.value = 2.6;
+    this.firingEQ.Q.value = 1.5;
+    this.firingEQ.gain.value = 3.2;
 
     this.bodyEQ = ctx.createBiquadFilter();
     this.bodyEQ.type = 'peaking';
-    this.bodyEQ.Q.value = 1.3;
+    this.bodyEQ.Q.value = 1.1;
+
+    this.throatEQ = ctx.createBiquadFilter();
+    this.throatEQ.type = 'peaking';
+    this.throatEQ.Q.value = 1.4;
+    this.throatEQ.frequency.value = 220;
+    this.throatEQ.gain.value = 4.5;
+
+    this.harshCutLP = ctx.createBiquadFilter();
+    this.harshCutLP.type = 'lowpass';
+    this.harshCutLP.frequency.value = 4200;
+    this.harshCutLP.Q.value = 0.7;
 
     this.onGain.connect(this.firingEQ);
     this.offGain.connect(this.firingEQ);
     this.firingEQ.connect(this.bodyEQ);
+    this.bodyEQ.connect(this.throatEQ);
+    this.throatEQ.connect(this.harshCutLP);
 
     // 排气管干湿卷积混响
     this.dryGain = ctx.createGain();
@@ -465,38 +504,55 @@ export class EngineAudio {
     this.convolver = ctx.createConvolver();
     this.highpass = ctx.createBiquadFilter();
     this.highpass.type = 'highpass';
-    this.highpass.frequency.value = 28; // 保护车载低音炮免受次声直流冲击
+    this.highpass.frequency.value = 30;
 
-    this.bodyEQ.connect(this.dryGain);
-    this.bodyEQ.connect(this.convolver);
+    this.harshCutLP.connect(this.dryGain);
+    this.harshCutLP.connect(this.convolver);
     this.convolver.connect(this.wetGain);
     this.dryGain.connect(this.highpass);
     this.wetGain.connect(this.highpass);
 
     this.engineLevel = ctx.createGain();
-    this.engineLevel.gain.value = 0.5;
+    this.engineLevel.gain.value = 0.55;
     this.highpass.connect(this.engineLevel);
 
-    // 进气风噪支路
+    // --- 独立车载低音炮次谐波通道 (42~115Hz) ---
+    this.subOsc1 = ctx.createOscillator();
+    this.subOsc1.type = 'sine';
+    this.subOsc2 = ctx.createOscillator();
+    this.subOsc2.type = 'triangle';
+    const sub2Gain = ctx.createGain();
+    sub2Gain.gain.value = 0.45;
+    this.subLP = ctx.createBiquadFilter();
+    this.subLP.type = 'lowpass';
+    this.subLP.frequency.value = 128;
+    this.subLP.Q.value = 1.2;
+    this.subGain = ctx.createGain();
+    this.subGain.gain.value = 0;
+
+    this.subOsc1.connect(this.subLP);
+    this.subOsc2.connect(sub2Gain);
+    sub2Gain.connect(this.subLP);
+    this.subLP.connect(this.subGain);
+
+    // 进气 / 涡轮 / 机增
     const intakeSrc = ctx.createBufferSource();
     intakeSrc.buffer = this.noiseBuffer;
     intakeSrc.loop = true;
     this.intakeFilter = ctx.createBiquadFilter();
     this.intakeFilter.type = 'bandpass';
-    this.intakeFilter.Q.value = 1.4;
+    this.intakeFilter.Q.value = 1.3;
     this.intakeGain = ctx.createGain();
     this.intakeGain.gain.value = 0;
     intakeSrc.connect(this.intakeFilter);
     this.intakeFilter.connect(this.intakeGain);
 
-    // 涡轮增压啸叫支路
     this.turboOsc = ctx.createOscillator();
     this.turboOsc.type = 'sine';
     this.turboGain = ctx.createGain();
     this.turboGain.gain.value = 0;
     this.turboOsc.connect(this.turboGain);
 
-    // 机械增压啸叫支路
     this.scOsc = ctx.createOscillator();
     this.scOsc.type = 'sawtooth';
     this.scFilter = ctx.createBiquadFilter();
@@ -507,27 +563,88 @@ export class EngineAudio {
     this.scOsc.connect(this.scFilter);
     this.scFilter.connect(this.scGain);
 
-    // 一级主压缩器（稳住引擎本体动态）
+    // --- 纯电科幻起飞 / BMW IconicSounds 专属合成通道 ---
+    this.jetMasterBus = ctx.createGain();
+    this.jetMasterBus.gain.value = 0;
+
+    this.jetChordFilter = ctx.createBiquadFilter();
+    this.jetChordFilter.type = 'lowpass';
+    this.jetChordFilter.frequency.value = 1100;
+    this.jetChordFilter.Q.value = 1.4;
+    this.jetChordGain = ctx.createGain();
+    this.jetChordGain.gain.value = 0;
+
+    // 4 声部失谐星际和弦（模拟汉斯·季默管弦电子音墙）
+    const oscTypes: OscillatorType[] = ['sawtooth', 'triangle', 'sawtooth', 'sine'];
+    this.jetChordOscs = oscTypes.map((type, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      const g = ctx.createGain();
+      g.gain.value = idx === 0 ? 0.42 : idx === 1 ? 0.34 : idx === 2 ? 0.24 : 0.28;
+      osc.connect(g);
+      g.connect(this.jetChordFilter!);
+      return osc;
+    });
+    this.jetChordFilter.connect(this.jetChordGain);
+
+    // 喷气发动机气流轰鸣噪声支路
+    const jetNoiseSrc = ctx.createBufferSource();
+    jetNoiseSrc.buffer = this.noiseBuffer;
+    jetNoiseSrc.loop = true;
+    this.jetNoiseFilter = ctx.createBiquadFilter();
+    this.jetNoiseFilter.type = 'bandpass';
+    this.jetNoiseFilter.Q.value = 1.1;
+    this.jetNoiseFilter.frequency.value = 480;
+    this.jetNoiseGain = ctx.createGain();
+    this.jetNoiseGain.gain.value = 0;
+    jetNoiseSrc.connect(this.jetNoiseFilter);
+    this.jetNoiseFilter.connect(this.jetNoiseGain);
+
+    // 涡扇转子起飞啸叫支路
+    this.jetWhineOsc = ctx.createOscillator();
+    this.jetWhineOsc.type = 'sine';
+    this.jetWhineGain = ctx.createGain();
+    this.jetWhineGain.gain.value = 0;
+    this.jetWhineOsc.connect(this.jetWhineGain);
+
+    // 纯电推背低音炮支路
+    this.jetSubOsc = ctx.createOscillator();
+    this.jetSubOsc.type = 'sine';
+    this.jetSubGain = ctx.createGain();
+    this.jetSubGain.gain.value = 0;
+    this.jetSubOsc.connect(this.jetSubGain);
+
+    // 合并进纯电总线（也接入排气管/空间卷积混响，制造辽阔的科幻太空厅堂感）
+    const jetWet = ctx.createGain();
+    jetWet.gain.value = 0.55;
+    this.jetChordGain.connect(this.jetMasterBus);
+    this.jetChordGain.connect(this.convolver);
+    this.jetNoiseGain.connect(this.jetMasterBus);
+    this.jetWhineGain.connect(this.jetMasterBus);
+    this.jetSubGain.connect(this.jetMasterBus);
+    this.convolver.connect(jetWet);
+
+    // --- 总线压缩与双级限幅 ---
     this.mainComp = ctx.createDynamicsCompressor();
-    this.mainComp.threshold.value = -16;
+    this.mainComp.threshold.value = -14;
     this.mainComp.knee.value = 10;
-    this.mainComp.ratio.value = 4;
-    this.mainComp.attack.value = 0.008;
+    this.mainComp.ratio.value = 3.5;
+    this.mainComp.attack.value = 0.01;
     this.mainComp.release.value = 0.14;
 
     this.engineLevel.connect(this.mainComp);
+    this.subGain.connect(this.mainComp);
     this.intakeGain.connect(this.mainComp);
     this.turboGain.connect(this.mainComp);
     this.scGain.connect(this.mainComp);
+    this.jetMasterBus.connect(this.mainComp);
 
-    // 随车速音量增益
     this.speedBoostGain = ctx.createGain();
     this.speedBoostGain.gain.value = 1.0;
     this.mainComp.connect(this.speedBoostGain);
 
-    // 末级硬限幅器（回火旁路一级压缩，直接进此限幅器，既炸裂又不把引擎压暗）
     this.limiterComp = ctx.createDynamicsCompressor();
-    this.limiterComp.threshold.value = -3;
+    this.limiterComp.threshold.value = -2.5;
     this.limiterComp.knee.value = 2;
     this.limiterComp.ratio.value = 20;
     this.limiterComp.attack.value = 0.001;
@@ -536,12 +653,11 @@ export class EngineAudio {
     this.speedBoostGain.connect(this.limiterComp);
 
     this.popBus = ctx.createGain();
-    this.popBus.gain.value = 1.05;
+    this.popBus.gain.value = 1.15;
     this.popBus.connect(this.limiterComp);
 
-    // 末级 tanh 软削波防破音
     const preMaster = ctx.createGain();
-    preMaster.gain.value = 0.56;
+    preMaster.gain.value = 0.62;
     const masterShaper = ctx.createWaveShaper();
     masterShaper.curve = makeMasterCurve();
     this.masterGain = ctx.createGain();
@@ -556,9 +672,15 @@ export class EngineAudio {
     this.oscA.start();
     this.oscB.start();
     this.burbleOsc.start();
+    this.subOsc1.start();
+    this.subOsc2.start();
     intakeSrc.start();
     this.turboOsc.start();
     this.scOsc.start();
+    this.jetChordOscs.forEach((o) => o.start());
+    jetNoiseSrc.start();
+    this.jetWhineOsc.start();
+    this.jetSubOsc.start();
   }
 
   private applyPresetNodes(): void {
@@ -589,6 +711,11 @@ export class EngineAudio {
       this.bodyEQ.gain.value = s.body.gain;
     }
 
+    if (this.throatEQ) {
+      this.throatEQ.frequency.value = s.throat?.freq ?? 220;
+      this.throatEQ.gain.value = s.throat?.gain ?? 4.2;
+    }
+
     if (this.convolver && this.dryGain && this.wetGain) {
       this.convolver.buffer = createExhaustIR(
         this.ctx,
@@ -597,18 +724,41 @@ export class EngineAudio {
         s.exhaustIR.pipeLength,
         s.seed
       );
-      this.dryGain.gain.value = 1 - s.exhaustIR.wet * 0.45;
+      this.dryGain.gain.value = 1 - s.exhaustIR.wet * 0.42;
       this.wetGain.gain.value = s.exhaustIR.wet;
     }
 
     this.popBuffers = createPopBuffers(this.ctx, p);
   }
 
-  /** 程序化起动马达音效（压缩冲程脉动 + 齿轮电刷声 + 点火冲高） */
+  /** BMW IconicSounds 专属开机科幻渐强和弦（模拟按宝马蓝色启动键的声音） */
+  public playEvBootChime(): void {
+    if (!this.ctx || !this.popBus) return;
+    const now = this.ctx.currentTime;
+    const notes = [146.83, 220.0, 293.66, 369.99]; // D 大九科幻启动和弦
+    notes.forEach((freq, i) => {
+      const osc = this.ctx!.createOscillator();
+      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq * 0.92, now);
+      osc.frequency.exponentialRampToValueAtTime(freq, now + 0.55);
+
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.16, now + 0.25 + i * 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 1.35);
+
+      osc.connect(g);
+      g.connect(this.popBus!);
+      osc.start(now);
+      osc.stop(now + 1.4);
+    });
+  }
+
+  /** 程序化起动马达音效 */
   public playStarter(): void {
     if (!this.ctx || !this.popBus) return;
     const sr = this.ctx.sampleRate;
-    const dur = 0.56;
+    const dur = 0.58;
     const len = Math.floor(sr * dur);
     const buf = this.ctx.createBuffer(1, len, sr);
     const data = buf.getChannelData(0);
@@ -618,53 +768,53 @@ export class EngineAudio {
     let gearPhase = 0;
     for (let i = 0; i < len; i++) {
       const t = i / sr;
-      // 模拟各缸压缩阻力导致的起动转速周期性卡顿
       const compression = Math.pow(Math.cos((angle * cyl * Math.PI) / 360), 4);
-      const crankRpm = 225 - 42 * compression;
+      const crankRpm = 220 - 44 * compression;
       angle += (crankRpm / 60) * 360 * (1 / sr);
-      gearPhase += (2 * Math.PI * (crankRpm * 3.8)) / sr;
+      gearPhase += (2 * Math.PI * (crankRpm * 3.6)) / sr;
 
       const env = Math.min(1, t / 0.04) * Math.min(1, (dur - t) / 0.09);
-      const gear = Math.sin(gearPhase) * 0.25 + Math.sin(gearPhase * 2) * 0.14;
-      const thump = Math.sin((angle * cyl * Math.PI) / 180) * 0.45 * (0.4 + 0.6 * compression);
-      const brush = (Math.random() * 2 - 1) * 0.14;
-      data[i] = Math.tanh((gear + thump + brush) * 1.4) * env * 0.55;
+      const gear = Math.sin(gearPhase) * 0.22 + Math.sin(gearPhase * 2) * 0.12;
+      const thump = Math.sin((angle * cyl * Math.PI) / 180) * 0.56 * (0.4 + 0.6 * compression);
+      const brush = (Math.random() * 2 - 1) * 0.12;
+      data[i] = Math.tanh((gear + thump + brush) * 1.45) * env * 0.62;
     }
 
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = 1650;
+    lp.frequency.value = 1450;
     src.connect(lp);
     lp.connect(this.popBus);
     src.start();
 
-    this.starterFlareTimer = 0.72;
+    this.starterFlareTimer = 0.78;
   }
 
   /** 触发单次排气管回火放炮 */
   public triggerPop(strength = 1.0): void {
     if (!this.ctx || !this.popBus || !this.running || !this.settings.popsEnabled) return;
-    if (this.popBuffers.length === 0) return;
+    if (this.preset.kind === 'ev-jet' || this.popBuffers.length === 0) return;
 
     const buf = this.popBuffers[Math.floor(Math.random() * this.popBuffers.length)];
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
-    src.playbackRate.value = 0.88 + Math.random() * 0.28 + this.settings.tone * 0.12;
+    src.playbackRate.value = 0.84 + Math.random() * 0.26 + this.settings.tone * 0.1;
 
     const g = this.ctx.createGain();
-    const intensityScale = 0.55 + this.settings.intensity * 0.75;
-    g.gain.value = Math.min(1.5, this.preset.sound.pops * strength * intensityScale);
+    const intensityScale = 0.6 + this.settings.intensity * 0.8;
+    g.gain.value = Math.min(1.65, this.preset.sound.pops * strength * intensityScale);
 
     src.connect(g);
     g.connect(this.popBus);
     src.start();
   }
 
-  /** 触发涡轮泄压阀（BOV）扫频嘶声 */
+  /** 触发涡轮泄压阀（BOV） */
   public triggerBlowOff(boostLevel: number): void {
     if (!this.ctx || !this.mainComp || !this.noiseBuffer || !this.running) return;
+    if (this.preset.kind === 'ev-jet') return;
     const strength = this.preset.sound.blowOff * boostLevel;
     if (strength < 0.08) return;
 
@@ -675,8 +825,8 @@ export class EngineAudio {
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
     bp.Q.value = 4.2;
-    bp.frequency.setValueAtTime(4200, now);
-    bp.frequency.exponentialRampToValueAtTime(1350, now + 0.36);
+    bp.frequency.setValueAtTime(3800, now);
+    bp.frequency.exponentialRampToValueAtTime(1200, now + 0.36);
 
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
@@ -690,8 +840,14 @@ export class EngineAudio {
     src.stop(now + 0.44);
   }
 
-  /** 50Hz 主循环实时更新所有音频节点参数 */
-  public update(rpmInput: number, loadInput: number, overrun: boolean, speedKmh: number, dt: number): { bovFired: boolean } {
+  /** 实时更新所有音频节点参数 */
+  public update(
+    rpmInput: number,
+    loadInput: number,
+    overrun: boolean,
+    speedKmh: number,
+    dt: number
+  ): { bovFired: boolean } {
     if (!this.ctx || !this.running) return { bovFired: false };
 
     const now = this.ctx.currentTime;
@@ -699,26 +855,119 @@ export class EngineAudio {
     const s = p.sound;
     const cfg = this.settings;
 
-    // 点火冲高包络（启动瞬间自动拉高转速再回落）
+    // 随车速音量补偿 & 怠速静音（燃油/纯电共用）
+    let speedDb = 0;
+    if (cfg.speedBoost && speedKmh > 30) {
+      speedDb = Math.min(5, ((speedKmh - 30) / 90) * 5);
+    }
+    this.speedBoostGain?.gain.setTargetAtTime(Math.pow(10, speedDb / 20), now, 0.12);
+
+    if (cfg.idleMute && speedKmh < 1.2 && loadInput < 0.12 && this.starterFlareTimer <= 0) {
+      this.idleStillTimer += dt;
+    } else {
+      this.idleStillTimer = 0;
+    }
+    const muteFactor = cfg.idleMute && this.idleStillTimer > 2.0 ? 0.0001 : 1.0;
+    this.masterGain?.gain.setTargetAtTime(cfg.volume * muteFactor, now, muteFactor < 0.1 ? 0.45 : 0.04);
+
+    // =========================================================================
+    // 模式 A：纯电科幻起飞 / BMW IconicSounds (kind === 'ev-jet')
+    // =========================================================================
+    if (p.kind === 'ev-jet' && s.evJet) {
+      // 关闭燃油引擎支路
+      this.engineLevel?.gain.setTargetAtTime(0.0001, now, 0.04);
+      this.subGain?.gain.setTargetAtTime(0.0001, now, 0.04);
+      this.intakeGain?.gain.setTargetAtTime(0.0001, now, 0.04);
+      this.turboGain?.gain.setTargetAtTime(0.0001, now, 0.04);
+      this.scGain?.gain.setTargetAtTime(0.0001, now, 0.04);
+      if (this.workletNode) {
+        this.workletNode.parameters.get('rpm')?.setTargetAtTime(0, now, 0.03);
+      }
+
+      const jet = s.evJet;
+      const speedNorm = Math.max(0, Math.min(1, speedKmh / 150));
+      const rpmNorm = Math.max(
+        0,
+        Math.min(1, (rpmInput - p.idleRpm) / Math.max(1000, p.redlineRpm - p.idleRpm))
+      );
+      // 综合车速与电门深度的推进能量（静止怠速极柔，踩下电门立刻像飞机推力拉升）
+      const thrust = Math.max(speedNorm * 0.78, rpmNorm * 0.92);
+      const toneScale = Math.pow(2, cfg.tone * 0.4);
+
+      const fund = (jet.baseFreq + (jet.maxFreq - jet.baseFreq) * Math.pow(thrust, 0.88)) * toneScale;
+      const ratios = jet.chordRatios;
+
+      // 4 声部动态滑音和弦（松油门动能回收时略降半音制造空灵余韵）
+      const regenDetune = overrun ? 0.96 : 1.0 + loadInput * 0.025;
+      this.jetChordOscs.forEach((osc, i) => {
+        const r = ratios[i % ratios.length] || 1;
+        // 轻微微失谐营造宽广立体声弦乐/飞船质感
+        const detune = i === 2 ? 1.004 : i === 3 ? 0.997 : 1.0;
+        osc.frequency.setTargetAtTime(Math.min(6000, fund * r * regenDetune * detune), now, 0.045);
+      });
+
+      const chordCut = Math.min(
+        8500,
+        (360 + 2600 * thrust + 1400 * loadInput) * toneScale * (overrun ? 0.65 : 1)
+      );
+      this.jetChordFilter?.frequency.setTargetAtTime(chordCut, now, 0.05);
+
+      const chordLevel =
+        jet.chordMix *
+        (0.08 + 0.42 * thrust + 0.36 * loadInput + (overrun ? jet.regenGlow * 0.22 * speedNorm : 0)) *
+        (0.75 + 0.35 * cfg.intensity);
+      this.jetChordGain?.gain.setTargetAtTime(chordLevel, now, 0.05);
+
+      // 喷气尾流低中频气流扫频
+      const jetNoiseFreq = (280 + 2400 * thrust + 900 * loadInput) * toneScale;
+      this.jetNoiseFilter?.frequency.setTargetAtTime(Math.min(7200, jetNoiseFreq), now, 0.05);
+      const jetNoiseLvl =
+        jet.jetNoiseMix * (0.04 + 0.42 * loadInput * (0.35 + 0.65 * thrust) + 0.16 * thrust);
+      this.jetNoiseGain?.gain.setTargetAtTime(jetNoiseLvl, now, 0.05);
+
+      // 涡扇起飞高频啸叫（飞机离地标志性声音）
+      const whineFreq = (650 + 3600 * Math.pow(thrust, 0.9) + 500 * loadInput) * toneScale;
+      this.jetWhineOsc?.frequency.setTargetAtTime(Math.min(7500, whineFreq), now, 0.045);
+      const whineLvl =
+        jet.turbineWhineMix * (0.01 + 0.16 * thrust * (0.45 + 0.75 * loadInput)) * (0.7 + 0.4 * cfg.intensity);
+      this.jetWhineGain?.gain.setTargetAtTime(whineLvl, now, 0.05);
+
+      // 宝马座椅下低音炮推背共鸣
+      const subF = Math.max(42, Math.min(98, fund * 0.55));
+      this.jetSubOsc?.frequency.setTargetAtTime(subF, now, 0.04);
+      const subLvl =
+        (s.subBassWeight ?? 0.9) * cfg.subBass * (0.08 + 0.45 * loadInput + 0.25 * thrust);
+      this.jetSubGain?.gain.setTargetAtTime(subLvl, now, 0.045);
+
+      this.jetMasterBus?.gain.setTargetAtTime(s.gain, now, 0.05);
+      return { bovFired: false };
+    }
+
+    // =========================================================================
+    // 模式 B：燃油物理逐缸建模引擎 (kind === 'combustion')
+    // =========================================================================
+    this.jetMasterBus?.gain.setTargetAtTime(0.0001, now, 0.04);
+
     let rpm = rpmInput;
     let load = loadInput;
     if (this.starterFlareTimer > 0) {
       this.starterFlareTimer = Math.max(0, this.starterFlareTimer - dt);
-      const flare = Math.sin((this.starterFlareTimer / 0.72) * Math.PI);
-      rpm = Math.max(rpm, p.idleRpm * (1 + 1.55 * flare));
-      load = Math.max(load, 0.38 * flare);
+      const flare = Math.sin((this.starterFlareTimer / 0.78) * Math.PI);
+      rpm = Math.max(rpm, p.idleRpm * (1 + 1.6 * flare));
+      load = Math.max(load, 0.42 * flare);
     }
 
-    // 低转速怠速抖动（Lope，美式 V8/大凸轮轴灵魂）
     this.lopePhase += dt * 1.65 * Math.PI * 2;
     const idleFactor = Math.max(0, 1 - (rpm - p.idleRpm) / 900);
     if (idleFactor > 0 && s.lope > 0) {
-      rpm += Math.sin(this.lopePhase) * s.lope * 42 * idleFactor;
+      rpm += Math.sin(this.lopePhase) * s.lope * 45 * idleFactor;
     }
 
-    const rpmNorm = Math.max(0, Math.min(1, (rpm - p.idleRpm) / Math.max(1000, p.redlineRpm - p.idleRpm)));
+    const rpmNorm = Math.max(
+      0,
+      Math.min(1, (rpm - p.idleRpm) / Math.max(1000, p.redlineRpm - p.idleRpm))
+    );
 
-    // 急加速瞬态检测（0.2s 内负载突增 > 0.2，爆发感 +30%）
     this.loadHistory.push({ t: now, load });
     while (this.loadHistory.length > 0 && now - this.loadHistory[0].t > 0.22) {
       this.loadHistory.shift();
@@ -726,104 +975,95 @@ export class EngineAudio {
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     this.attackTimer = Math.max(0, this.attackTimer - dt);
     const oldLoad = this.loadHistory[0]?.load ?? load;
-    if (load >= 0.5 && load - oldLoad > 0.2 && this.attackCooldown <= 0) {
-      this.attackTimer = 0.38;
-      this.attackCooldown = 1.0;
+    if (load >= 0.45 && load - oldLoad > 0.18 && this.attackCooldown <= 0) {
+      this.attackTimer = 0.42;
+      this.attackCooldown = 0.95;
     }
-    const attackBoost = this.attackTimer > 0 ? (this.attackTimer / 0.38) * 0.3 : 0;
+    const attackBoost = this.attackTimer > 0 ? (this.attackTimer / 0.42) * 0.34 : 0;
 
-    // 涡轮增压状态机（起压 0.55s，泄压 0.18s）+ 急收油触发 BOV
+    // 涡轮状态机 + BOV
     const targetBoost = s.turbo > 0 ? Math.max(0, Math.min(1, load * rpmNorm * 1.35)) : 0;
-    const boostTau = targetBoost > this.boost ? 0.55 : 0.18;
+    const boostTau = targetBoost > this.boost ? 0.52 : 0.18;
     this.boost += (targetBoost - this.boost) * (1 - Math.exp(-dt / boostTau));
 
     let bovFired = false;
-    if (this.lastLoad - load > 0.25 && this.boost > 0.34 && s.blowOff > 0) {
+    if (this.lastLoad - load > 0.25 && this.boost > 0.32 && s.blowOff > 0) {
       this.triggerBlowOff(this.boost);
       this.boost *= 0.3;
       bovFired = true;
     }
     this.lastLoad = load;
 
-    // 1. 更新 AudioWorklet 参数
+    // 1. AudioWorklet 逐缸脉冲
     if (this.workletNode) {
-      const pRpm = this.workletNode.parameters.get('rpm');
-      const pLoad = this.workletNode.parameters.get('load');
-      const pOver = this.workletNode.parameters.get('overrun');
-      pRpm?.setTargetAtTime(rpm, now, 0.015);
-      pLoad?.setTargetAtTime(Math.min(1, load + attackBoost * 0.5), now, 0.02);
-      pOver?.setTargetAtTime(overrun ? 1 : 0, now, 0.02);
+      this.workletNode.parameters.get('rpm')?.setTargetAtTime(rpm, now, 0.015);
+      this.workletNode.parameters.get('load')?.setTargetAtTime(Math.min(1, load + attackBoost * 0.5), now, 0.02);
+      this.workletNode.parameters.get('overrun')?.setTargetAtTime(overrun ? 1 : 0, now, 0.02);
     }
 
-    // 2. 更新谐波振荡器（基础曲轴半频 f = rpm / 120）
+    // 2. 谐波振荡器
     const baseFreq = Math.max(4, rpm / 120);
     this.oscA?.frequency.setTargetAtTime(baseFreq, now, 0.015);
     this.oscB?.frequency.setTargetAtTime(baseFreq * 1.004, now, 0.015);
 
-    // 3. 给油/收油低通截止频率 + 音色偏移 (Deep ↔ Bright)
+    // 3. 给油/收油低通截止（更温润、低沉不发尖）
     const toneScale = Math.pow(2, cfg.tone * 0.55);
     const [cutMin, cutMax] = s.cutoff;
     const onCutoff = Math.min(
-      14000,
-      (cutMin + (cutMax - cutMin) * Math.pow(rpmNorm, 0.85) * (0.45 + 0.65 * load)) *
+      11500,
+      (cutMin + (cutMax - cutMin) * Math.pow(rpmNorm, 0.92) * (0.42 + 0.68 * load)) *
         toneScale *
         (1 + attackBoost)
     );
     this.onExhaust?.frequency.setTargetAtTime(onCutoff, now, 0.02);
     this.onExhaust?.Q.setTargetAtTime(s.resonance, now, 0.04);
-    this.offExhaust?.frequency.setTargetAtTime(Math.max(180, onCutoff * 0.52), now, 0.03);
+    this.offExhaust?.frequency.setTargetAtTime(Math.max(150, onCutoff * 0.48), now, 0.03);
+    this.harshCutLP?.frequency.setTargetAtTime(Math.max(1800, 3800 * toneScale), now, 0.05);
 
-    const mix = overrun ? 0.15 : Math.max(0.22, Math.min(1, 0.32 + load * 0.68));
+    const mix = overrun ? 0.14 : Math.max(0.24, Math.min(1, 0.34 + load * 0.66));
     this.onGain?.gain.setTargetAtTime(Math.sin((Math.PI / 2) * mix), now, 0.03);
     this.offGain?.gain.setTargetAtTime(Math.cos((Math.PI / 2) * mix), now, 0.03);
 
-    // 收油半阶次咕噜声
     const firingFreq = (rpm / 120) * p.cylinders;
-    this.burbleOsc?.frequency.setTargetAtTime(Math.max(25, firingFreq * 0.5), now, 0.02);
-    this.burbleGain?.gain.setTargetAtTime(overrun ? 0.24 * (0.5 + cfg.intensity * 0.6) : 0.001, now, 0.04);
+    this.burbleOsc?.frequency.setTargetAtTime(Math.max(28, firingFreq * 0.5), now, 0.02);
+    this.burbleGain?.gain.setTargetAtTime(overrun ? 0.3 * (0.55 + cfg.intensity * 0.65) : 0.001, now, 0.04);
 
-    // 跟踪点火基频 EQ
-    this.firingEQ?.frequency.setTargetAtTime(Math.max(35, Math.min(1800, firingFreq)), now, 0.02);
+    this.firingEQ?.frequency.setTargetAtTime(Math.max(38, Math.min(1400, firingFreq)), now, 0.02);
 
-    // 4. 引擎主动态音量
+    // 4. 车载低音炮次谐波通道（自动锁定 44~108Hz 座椅低音炮黄金区间）
+    let subFreq = firingFreq;
+    while (subFreq > 108) subFreq *= 0.5;
+    while (subFreq < 44) subFreq *= 2;
+    this.subOsc1?.frequency.setTargetAtTime(subFreq, now, 0.02);
+    this.subOsc2?.frequency.setTargetAtTime(subFreq * 0.5 < 34 ? subFreq * 1.5 : subFreq * 0.5, now, 0.02);
+    const subWeight = (s.subBassWeight ?? 1.0) * cfg.subBass;
+    const subAmount =
+      subWeight * (0.16 + 0.38 * load + 0.16 * (1 - rpmNorm * 0.4) + attackBoost * 0.35) * (overrun ? 0.62 : 1.0);
+    this.subGain?.gain.setTargetAtTime(subAmount, now, 0.028);
+
+    // 5. 引擎主动态音量
     const levelVal =
       s.gain *
-      (0.32 + 0.42 * rpmNorm + 0.38 * load) *
+      (0.35 + 0.38 * rpmNorm + 0.4 * load) *
       (0.75 + 0.35 * cfg.intensity) *
       (1 + attackBoost * 0.55);
     this.engineLevel?.gain.setTargetAtTime(levelVal, now, 0.025);
 
-    // 5. 进气 / 涡轮 / 机增支路
-    this.intakeFilter?.frequency.setTargetAtTime(Math.min(7500, Math.max(250, firingFreq * 5)), now, 0.03);
-    this.intakeGain?.gain.setTargetAtTime(s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.22, now, 0.03);
+    // 6. 进气 / 涡轮 / 机增
+    this.intakeFilter?.frequency.setTargetAtTime(Math.min(6200, Math.max(240, firingFreq * 4.5)), now, 0.03);
+    this.intakeGain?.gain.setTargetAtTime(s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.2, now, 0.03);
 
-    this.turboOsc?.frequency.setTargetAtTime(1800 + this.boost * 6400, now, 0.04);
-    this.turboGain?.gain.setTargetAtTime(s.turbo * this.boost * 0.055, now, 0.04);
+    this.turboOsc?.frequency.setTargetAtTime(1700 + this.boost * 5800, now, 0.04);
+    this.turboGain?.gain.setTargetAtTime(s.turbo * this.boost * 0.05, now, 0.04);
 
     if (s.supercharger > 0) {
-      const scFreq = Math.min(6800, Math.max(240, (rpm / 60) * 3.4 * 12));
+      const scFreq = Math.min(6200, Math.max(220, (rpm / 60) * 3.4 * 12));
       this.scOsc?.frequency.setTargetAtTime(scFreq, now, 0.02);
       this.scFilter?.frequency.setTargetAtTime(scFreq, now, 0.02);
-      this.scGain?.gain.setTargetAtTime(s.supercharger * (0.25 + 0.75 * load) * rpmNorm * 0.14, now, 0.03);
+      this.scGain?.gain.setTargetAtTime(s.supercharger * (0.25 + 0.75 * load) * rpmNorm * 0.13, now, 0.03);
     } else {
       this.scGain?.gain.setTargetAtTime(0, now, 0.03);
     }
-
-    // 6. 随车速加大音量对抗胎噪路噪 (30~120 km/h 最高 +5dB)
-    let speedDb = 0;
-    if (cfg.speedBoost && speedKmh > 30) {
-      speedDb = Math.min(5, ((speedKmh - 30) / 90) * 5);
-    }
-    this.speedBoostGain?.gain.setTargetAtTime(Math.pow(10, speedDb / 20), now, 0.12);
-
-    // 7. 停车怠速静音（静止超 2 秒渐隐，起步秒恢复）
-    if (cfg.idleMute && speedKmh < 1.2 && load < 0.12 && this.starterFlareTimer <= 0) {
-      this.idleStillTimer += dt;
-    } else {
-      this.idleStillTimer = 0;
-    }
-    const muteFactor = cfg.idleMute && this.idleStillTimer > 2.0 ? 0.0001 : 1.0;
-    this.masterGain?.gain.setTargetAtTime(cfg.volume * muteFactor, now, muteFactor < 0.1 ? 0.45 : 0.04);
 
     return { bovFired };
   }

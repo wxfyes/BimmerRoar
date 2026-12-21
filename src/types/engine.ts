@@ -2,6 +2,8 @@ export type DriveMode = 'comfort' | 'sport' | 'track';
 
 export type TelemetrySourceType = 'demo' | 'gps' | 'obd';
 
+export type EngineKind = 'combustion' | 'ev-jet';
+
 export interface PulseConfig {
   gains: number[];
   offsets: number[];
@@ -15,6 +17,16 @@ export interface PulseConfig {
   mech?: number;
 }
 
+export interface EvJetProfile {
+  baseFreq: number; // 起步基频 (Hz)
+  maxFreq: number; // 高速最高基频 (Hz)
+  chordRatios: number[]; // 4 声部和弦倍频比，如 [1, 1.5, 2.0, 2.5]
+  chordMix: number; // 汉斯季默电子和弦/交响音墙占比
+  jetNoiseMix: number; // 喷气尾流低频轰鸣与加力气流占比
+  turbineWhineMix: number; // 涡扇高频啸叫占比
+  regenGlow: number; // 松电门动能回收余韵强度
+}
+
 export interface SoundProfile {
   rolloff: number;
   halfOrder: number;
@@ -24,6 +36,8 @@ export interface SoundProfile {
   cutoff: [number, number];
   resonance: number;
   body: { freq: number; gain: number };
+  throat?: { freq: number; gain: number }; // 排气喉音共鸣峰 (180~340Hz)
+  subBassWeight?: number; // 车载低音炮次谐波权重 (45~110Hz)
   exhaustIR: { decay: number; wet: number; brightness: number; pipeLength: number };
   intake: number;
   turbo: number;
@@ -33,6 +47,7 @@ export interface SoundProfile {
   lope: number;
   gain: number;
   pulse: PulseConfig;
+  evJet?: EvJetProfile;
 }
 
 export interface CarPreset {
@@ -41,6 +56,7 @@ export interface CarPreset {
   subtitle: string;
   badge: string;
   accent: string;
+  kind: EngineKind;
   cylinders: number;
   idleRpm: number;
   redlineRpm: number;
@@ -52,6 +68,7 @@ export interface CarPreset {
 
 export interface AudioSettings {
   volume: number; // 0 ~ 1
+  subBass: number; // 0 ~ 1 车载低音炮重低音增强
   intensity: number; // 0 ~ 1
   tone: number; // -1 (低沉) ~ +1 (明亮)
   popsEnabled: boolean;
@@ -64,7 +81,7 @@ export interface AudioSettings {
 export interface TelemetrySample {
   speedMs: number;
   accelMs2: number;
-  /** OBD 模式下可直接提供 0~1 真实电门踏板开度，为 undefined 时由加速度推算 */
+  /** OBD 或演示模式下直接提供 0~1 电门踏板开度，undefined 时由加速度推算 */
   throttleOverride?: number;
   accuracyMeters?: number;
   stale: boolean;
@@ -81,9 +98,9 @@ export interface GearboxSnapshot {
   overrun: boolean;
   shifting: 'none' | 'up' | 'down';
   revLimiter: boolean;
-  popTrigger: number; // 递增计数用于驱动 UI 闪光
+  popTrigger: number;
   bovTrigger: number;
-  shiftRange: [number, number]; // 当前模式 [降挡RPM, 升挡RPM]
+  shiftRange: [number, number];
 }
 
 export interface TelemetryProvider {

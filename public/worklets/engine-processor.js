@@ -1,6 +1,6 @@
 /**
- * BimmerRoar AudioWorklet — 物理气缸脉冲燃烧 + 高温排气管阻尼梳状滤波合成器
- * 运行在独立音频渲染线程，零 GC 抖动，确保 iOS / Android 低延迟实时响应。
+ * BimmerRoar AudioWorklet v2 — 物理气缸脉冲燃烧 + 重低音排气喉管共鸣合成器
+ * 针对车载音响（尤其是宝马 i3 座椅下方低音炮）强化低中转速脉宽与胸腔共鸣厚重感。
  */
 
 const EXHAUST_SPEED_OF_SOUND = 480; // 高温排气声速 (m/s)
@@ -19,10 +19,9 @@ class EngineProcessor extends AudioWorkletProcessor {
     super();
     const cfg = (options && options.processorOptions) || {};
 
-    this.theta = 0; // 当前曲轴转角 [0, 720)
+    this.theta = 0;
     this.rngState = 0x12345678;
 
-    // 16 槽位并发气缸脉冲池（无动态分配）
     this.vActive = new Uint8Array(VOICE_POOL_SIZE);
     this.vAge = new Float32Array(VOICE_POOL_SIZE);
     this.vTau = new Float32Array(VOICE_POOL_SIZE);
@@ -30,12 +29,10 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.vNoise = new Float32Array(VOICE_POOL_SIZE);
     this.vSlot = 0;
 
-    // 并联阻尼梳状滤波器（模拟多段排气管驻波共鸣）
     this.pipes = [];
-
-    // 机械高频微噪包络与去直流状态
     this.mechEnv = 0;
     this.mechLp = 0;
+    this.warmLp = 0; // 排气筒温润低通整形状态
     this.dcX1 = 0;
     this.dcY1 = 0;
 
@@ -61,15 +58,14 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.cyl = Math.max(1, cfg.cylinders || 6);
     this.gains = Array.isArray(cfg.gains) && cfg.gains.length ? cfg.gains : new Array(this.cyl).fill(1);
     this.offsets = Array.isArray(cfg.offsets) && cfg.offsets.length ? cfg.offsets : new Array(this.cyl).fill(0);
-    this.roughness = cfg.roughness ?? 0.25;
-    this.width = cfg.width ?? 1.0;
-    this.maxTau = cfg.maxTau ?? 0.014;
-    this.noiseLevel = cfg.noise ?? 0.35;
-    this.crackle = cfg.crackle ?? 0.6;
-    this.direct = cfg.direct ?? 0.52;
-    this.mech = cfg.mech ?? 0.08;
+    this.roughness = cfg.roughness ?? 0.28;
+    this.width = cfg.width ?? 1.15;
+    this.maxTau = cfg.maxTau ?? 0.019;
+    this.noiseLevel = cfg.noise ?? 0.28;
+    this.crackle = cfg.crackle ?? 0.7;
+    this.direct = cfg.direct ?? 0.44;
+    this.mech = cfg.mech ?? 0.06;
 
-    // 预计算各缸点火角度 [0, 720)
     this.angles = new Float32Array(this.cyl);
     for (let i = 0; i < this.cyl; i++) {
       let a = (720 * i) / this.cyl + (this.offsets[i] || 0);
@@ -77,8 +73,7 @@ class EngineProcessor extends AudioWorkletProcessor {
       this.angles[i] = a;
     }
 
-    // 重建排气管梳状滤波器
-    const pipeDefs = Array.isArray(cfg.pipes) && cfg.pipes.length ? cfg.pipes : [[1.65, 0.52], [0.75, 0.34]];
+    const pipeDefs = Array.isArray(cfg.pipes) && cfg.pipes.length ? cfg.pipes : [[1.85, 0.58], [0.82, 0.4]];
     this.pipes = pipeDefs.map(([lenMeters, fb]) => {
       const delay = Math.max(8, Math.min(4096, Math.round((2 * lenMeters / EXHAUST_SPEED_OF_SOUND) * sampleRate)));
       return {
@@ -119,10 +114,13 @@ class EngineProcessor extends AudioWorkletProcessor {
     const cyl = this.cyl;
     const angles = this.angles;
     const gains = this.gains;
-    const baseTau = Math.max(0.0006, Math.min(this.maxTau, (this.width * 120) / (Math.max(rpm, 300) * cyl)));
+    // 加厚低中转速气缸爆发脉宽，大幅提升真实肉感与胸腔低频
+    const baseTau = Math.max(0.00085, Math.min(this.maxTau, (this.width * 138) / (Math.max(rpm, 280) * cyl)));
     const pipes = this.pipes;
     const pipeCount = pipes.length;
     const direct = this.direct;
+    // 随油门和转速自适应温润低通系数，去除刺耳高频沙沙声
+    const warmAlpha = Math.min(0.65, 0.16 + load * 0.24 + Math.min(1, rpm / 7000) * 0.22);
 
     for (let n = 0; n < out.length; n++) {
       const prevTheta = this.theta;
@@ -130,7 +128,6 @@ class EngineProcessor extends AudioWorkletProcessor {
       const wrapped = nextTheta >= 720;
       if (wrapped) nextTheta -= 720;
 
-      // 检测是否跨过某缸点火角
       for (let c = 0; c < cyl; c++) {
         const fireAngle = angles[c];
         const crossed = wrapped
@@ -138,31 +135,29 @@ class EngineProcessor extends AudioWorkletProcessor {
           : fireAngle >= prevTheta && fireAngle < nextTheta;
 
         if (crossed) {
-          const jitter = 1 + (this.nextRand() - 0.5) * this.roughness * 0.25;
+          const jitter = 1 + (this.nextRand() - 0.5) * this.roughness * 0.26;
           const cylGain = (gains[c % gains.length] || 1) * jitter;
 
           if (overrun > 0.5) {
-            // 收油滑行：部分丢火 + 随机排气管内微爆脉冲
-            if (this.nextRand() > 0.3) {
-              this.triggerPulse(cylGain * 0.24, baseTau * 1.15, this.noiseLevel * 0.6);
+            if (this.nextRand() > 0.28) {
+              this.triggerPulse(cylGain * 0.28, baseTau * 1.25, this.noiseLevel * 0.5);
             }
-            if (this.nextRand() < 0.06 * this.crackle) {
-              const burstAmp = 1.35 + this.nextRand() * 1.05;
-              this.triggerPulse(burstAmp, baseTau * 0.45, 1.15);
+            if (this.nextRand() < 0.075 * this.crackle) {
+              const burstAmp = 1.55 + this.nextRand() * 1.15;
+              this.triggerPulse(burstAmp, baseTau * 0.52, 1.05);
             }
           } else {
-            const amp = cylGain * (0.45 + 0.75 * load);
-            this.triggerPulse(amp, baseTau * (1.08 - 0.22 * load), this.noiseLevel * (0.65 + 0.65 * load));
+            const amp = cylGain * (0.52 + 0.78 * load);
+            this.triggerPulse(amp, baseTau * (1.14 - 0.2 * load), this.noiseLevel * (0.55 + 0.65 * load));
           }
 
           if (this.mech > 0) {
-            this.mechEnv = Math.min(1, this.mechEnv + 0.35 * this.mech);
+            this.mechEnv = Math.min(1, this.mechEnv + 0.28 * this.mech);
           }
         }
       }
       this.theta = nextTheta;
 
-      // 累加活跃气缸脉冲
       let s = 0;
       for (let i = 0; i < VOICE_POOL_SIZE; i++) {
         if (!this.vActive[i]) continue;
@@ -173,42 +168,45 @@ class EngineProcessor extends AudioWorkletProcessor {
           this.vActive[i] = 0;
           continue;
         }
+        // 更厚重的排气压力波形：强主波峰 + 深负压回抽波谷
         const e1 = x * Math.exp(1 - x);
-        const x3 = x * 0.3333333;
-        const e2 = 0.32 * x3 * Math.exp(1 - x3);
+        const x3 = x * 0.36;
+        const e2 = 0.42 * x3 * Math.exp(1 - x3);
         const white = this.nextRand() * 2 - 1;
-        const nTerm = 0.45 * white * Math.exp(-x * 0.5) * this.vNoise[i];
+        const nTerm = 0.34 * white * Math.exp(-x * 0.65) * this.vNoise[i];
         s += this.vAmp[i] * (e1 - e2 + nTerm);
         this.vAge[i] = age + dt;
       }
 
-      // 机械背景运转声
       if (this.mechEnv > 0.0001) {
         const w = this.nextRand() * 2 - 1;
-        this.mechLp = this.mechLp * 0.72 + w * 0.28;
-        s += this.mechLp * this.mechEnv * 0.18;
-        this.mechEnv *= 0.9965;
+        this.mechLp = this.mechLp * 0.8 + w * 0.2;
+        s += this.mechLp * this.mechEnv * 0.14;
+        this.mechEnv *= 0.996;
       }
 
-      // 排气管并联阻尼梳状滤波
       let combSum = 0;
       for (let p = 0; p < pipeCount; p++) {
         const pipe = pipes[p];
         const delayed = pipe.buf[pipe.idx];
-        // 一阶低通阻尼 (系数 0.38) 模拟高温废气管道吸收高频
-        pipe.lp = delayed * 0.62 + pipe.lp * 0.38;
+        // 更强低通阻尼 (0.48) 模拟真实厚壁不锈钢排气消音鼓
+        pipe.lp = delayed * 0.52 + pipe.lp * 0.48;
         pipe.buf[pipe.idx] = s + pipe.lp * pipe.fb;
         pipe.idx = (pipe.idx + 1) % pipe.len;
         combSum += pipe.lp;
       }
-      const mixed = direct * s + (pipeCount > 0 ? (combSum / pipeCount) * (1.05 - direct * 0.45) : 0);
+      const mixed = direct * s + (pipeCount > 0 ? (combSum / pipeCount) * (1.18 - direct * 0.42) : 0);
+
+      // 排气筒温润低通整形 + 轻微非对称饱和（模拟排气声波非线性空气压缩）
+      this.warmLp += warmAlpha * (mixed - this.warmLp);
+      const shaped = Math.tanh(this.warmLp * 1.15);
 
       // 一阶 DC Blocker
-      const y = mixed - this.dcX1 + 0.995 * this.dcY1;
-      this.dcX1 = mixed;
+      const y = shaped - this.dcX1 + 0.995 * this.dcY1;
+      this.dcX1 = shaped;
       this.dcY1 = y;
 
-      out[n] = y * 0.52;
+      out[n] = y * 0.58;
     }
 
     return true;

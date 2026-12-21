@@ -130,13 +130,13 @@ export const MClusterGauge: React.FC<Props> = ({
         {/* 仪表中央数字显示 */}
         <div className="gauge-center">
           <div className={`gear-badge ${snap.shifting !== 'none' ? `shift-${snap.shifting}` : ''}`}>
-            {running ? `M${snap.gear}` : 'P'}
+            {!running ? 'P' : preset.kind === 'ev-jet' ? 'EV' : `M${snap.gear}`}
           </div>
           <div className="speed-num">{Math.round(snap.speedKmh)}</div>
           <div className="speed-unit">km/h</div>
           <div className="rpm-readout">
             <span>{running ? Math.round(snap.rpm) : 0}</span>
-            <small>RPM</small>
+            <small>{preset.kind === 'ev-jet' ? 'EV RPM' : 'RPM'}</small>
           </div>
         </div>
       </div>
@@ -169,11 +169,27 @@ export const MClusterGauge: React.FC<Props> = ({
       </div>
 
       <div className="shift-hint-row">
-        <span>降挡 {snap.shiftRange[0]} RPM</span>
-        <span>
-          {snap.overrun ? '收油滑行 · 回火待命' : snap.shifting === 'up' ? '升挡断油' : snap.shifting === 'down' ? '降挡补油' : '×1000 r/min'}
-        </span>
-        <span>升挡 {snap.shiftRange[1]} RPM</span>
+        {preset.kind === 'ev-jet' ? (
+          <>
+            <span>纯电单速直驱</span>
+            <span>{snap.overrun ? '动能回收滑行余韵' : '无换挡连续喷气推进'}</span>
+            <span>最高 {(preset.redlineRpm / 1000).toFixed(0)}k RPM</span>
+          </>
+        ) : (
+          <>
+            <span>降挡 {snap.shiftRange[0]} RPM</span>
+            <span>
+              {snap.overrun
+                ? '收油滑行 · 回火待命'
+                : snap.shifting === 'up'
+                  ? '升挡断油'
+                  : snap.shifting === 'down'
+                    ? '降挡补油'
+                    : '×1000 r/min'}
+            </span>
+            <span>升挡 {snap.shiftRange[1]} RPM</span>
+          </>
+        )}
       </div>
     </div>
   );
