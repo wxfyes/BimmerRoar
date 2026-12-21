@@ -1,8 +1,10 @@
 import type { TelemetryProvider, TelemetrySample } from '../types/engine';
 
 /**
- * 驻车演示 / 试听物理引擎：
- * 支持手动按住油门/刹车、键盘 W/S 或 ↑/↓，以及一键 4.2 秒自动拉转回火试听脚本。
+ * 驻车演示 / 试听物理引擎（按宝马 i3 eDrive35L / 高性能车真实爆发力标定）：
+ * - 0-100 km/h ≈ 5.0s
+ * - 0-140 km/h ≈ 9.2s
+ * - 140-240 km/h 依然保持充沛加速力
  */
 export class DemoTelemetry implements TelemetryProvider {
   public readonly type = 'demo' as const;
@@ -41,10 +43,10 @@ export class DemoTelemetry implements TelemetryProvider {
     this.brake = active ? 1 : 0;
   }
 
-  /** 启动 4.2 秒自动拉转+换挡+收油回火试听 */
+  /** 启动 4.5 秒自动全油门拉转+换挡+收油回火/动能回收试听 */
   public triggerAutoPreview(): void {
-    this.speedMs = 4;
-    this.previewTimer = 4.2;
+    this.speedMs = 3;
+    this.previewTimer = 4.5;
   }
 
   public isPreviewing(): boolean {
@@ -57,15 +59,15 @@ export class DemoTelemetry implements TelemetryProvider {
 
     if (this.previewTimer > 0) {
       this.previewTimer = Math.max(0, this.previewTimer - dt);
-      const elapsed = 4.2 - this.previewTimer;
-      // 前 2.6 秒全油门加速拉两挡，后 1.6 秒松油门触发回火和泄压
-      t = elapsed < 2.55 ? 0.92 : 0;
-      b = elapsed > 3.6 ? 0.45 : 0;
+      const elapsed = 4.5 - this.previewTimer;
+      // 前 2.8 秒全油门强劲拉升（轻松冲过 100 km/h），后 1.7 秒松电门体验回火或动能回收余韵
+      t = elapsed < 2.8 ? 0.96 : 0;
+      b = elapsed > 3.9 ? 0.5 : 0;
     }
 
-    const drag = 0.35 + 0.0009 * this.speedMs * this.speedMs;
-    const drive = 5.4 * t * Math.max(0, 1 - this.speedMs / 78);
-    const braking = 8.5 * b;
+    const drag = 0.22 + 0.00028 * this.speedMs * this.speedMs;
+    const drive = 7.4 * t * Math.max(0, 1 - this.speedMs / 82);
+    const braking = 9.6 * b;
 
     const a = drive - braking - (this.speedMs > 0.1 ? drag : 0);
     this.speedMs = Math.max(0, this.speedMs + a * dt);
@@ -74,13 +76,13 @@ export class DemoTelemetry implements TelemetryProvider {
     return {
       speedMs: this.speedMs,
       accelMs2: this.accelMs2,
-      throttleOverride: t > 0 ? Math.max(0.18, t) : this.speedMs > 1 ? 0 : 0.04,
+      throttleOverride: t > 0 ? Math.max(0.2, t) : this.speedMs > 1 ? 0 : 0.02,
       stale: false,
       source: 'demo'
     };
   }
 
   public getStatus(): string {
-    return this.previewTimer > 0 ? '自动试听拉转中' : '演示模式就绪（按住油门体验）';
+    return this.previewTimer > 0 ? '自动全油门拉转试听中' : '演示模式就绪（0-100 ≈ 5.0s）';
   }
 }

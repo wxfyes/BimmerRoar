@@ -52,12 +52,12 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'bmw-i3-iconic',
     name: 'BMW i3 IconicSounds',
-    subtitle: '汉斯·季默原厂风 · 科幻和弦+飞机起飞推背感',
-    badge: 'EV 原厂 · 飞机起飞',
+    subtitle: '汉斯·季默影院原厂风 · 低沉铜管和弦+丝滑推背',
+    badge: 'EV 原厂 · IMAX 震撼',
     accent: '#38d9ff',
     kind: 'ev-jet',
     cylinders: 6,
-    idleRpm: 800,
+    idleRpm: 0,
     redlineRpm: 12000,
     gearRatios: [1.0],
     finalDrive: 1.0,
@@ -67,19 +67,19 @@ export const CAR_PRESETS: CarPreset[] = [
       halfOrder: 0,
       irregularity: 0,
       seed: 35,
-      drive: 0.25,
-      cutoff: [400, 3600],
-      resonance: 1.0,
-      body: { freq: 110, gain: 5.5 },
-      subBassWeight: 0.85,
-      exhaustIR: { decay: 0.48, wet: 0.52, brightness: 0.48, pipeLength: 2.2 },
+      drive: 0.15,
+      cutoff: [220, 1400],
+      resonance: 0.9,
+      body: { freq: 72, gain: 7.5 },
+      subBassWeight: 1.25,
+      exhaustIR: { decay: 1.05, wet: 0.62, brightness: 0.24, pipeLength: 3.4 },
       intake: 0,
       turbo: 0,
       blowOff: 0,
       supercharger: 0,
       pops: 0,
       lope: 0,
-      gain: 1.0,
+      gain: 1.08,
       pulse: {
         gains: [1],
         offsets: [0],
@@ -87,25 +87,25 @@ export const CAR_PRESETS: CarPreset[] = [
         pipes: [[1.5, 0.3]]
       },
       evJet: {
-        baseFreq: 74, // 起步温暖大提琴/星际基频
-        maxFreq: 265, // 高速高亢和弦滑升
-        chordRatios: [1, 1.498, 2.0, 2.519], // 根音 + 纯五度 + 高八度 + 太空大十度
-        chordMix: 0.92,
-        jetNoiseMix: 0.56, // 喷气滑行气流
-        turbineWhineMix: 0.44, // 飞机起飞涡扇啸叫
-        regenGlow: 0.78 // 松电门动能回收余韵
+        baseFreq: 55, // 深沉 A1 影院低音大提琴/铜管根音
+        maxFreq: 132, // 克制高级的缓慢拉升，绝不发尖刺耳
+        chordRatios: [1, 1.498, 2.0, 2.996], // 影院级大五度 + 双八度温暖管弦和声
+        chordMix: 1.0,
+        jetNoiseMix: 0.42, // 机舱级柔和空气推进声
+        turbineWhineMix: 0.18, // 极克制的温润涡扇空气感
+        regenGlow: 0.85 // 松电门空灵温柔余韵
       }
     }
   },
   {
     id: 'fighter-jet',
-    name: 'Jet Afterburner 战机起飞',
-    subtitle: '涡扇加力喷口轰鸣 · 无换挡狂暴贴地飞行',
-    badge: 'EV 涡扇 · 超级起飞',
+    name: 'Jet Takeoff 宽体机起飞',
+    subtitle: '影院级低沉喷口轰鸣 · 浑厚涡扇推背贴地起飞',
+    badge: 'EV 喷气 · 低沉起飞',
     accent: '#a855f7',
     kind: 'ev-jet',
     cylinders: 6,
-    idleRpm: 1000,
+    idleRpm: 0,
     redlineRpm: 14000,
     gearRatios: [1.0],
     finalDrive: 1.0,
@@ -115,19 +115,19 @@ export const CAR_PRESETS: CarPreset[] = [
       halfOrder: 0,
       irregularity: 0,
       seed: 22,
-      drive: 0.4,
-      cutoff: [380, 4800],
-      resonance: 1.2,
-      body: { freq: 88, gain: 7.5 },
-      subBassWeight: 1.15,
-      exhaustIR: { decay: 0.42, wet: 0.48, brightness: 0.58, pipeLength: 2.4 },
+      drive: 0.22,
+      cutoff: [180, 1650],
+      resonance: 1.0,
+      body: { freq: 62, gain: 9.0 },
+      subBassWeight: 1.4,
+      exhaustIR: { decay: 0.95, wet: 0.56, brightness: 0.28, pipeLength: 3.8 },
       intake: 0,
       turbo: 0,
       blowOff: 0,
       supercharger: 0,
       pops: 0,
       lope: 0,
-      gain: 1.05,
+      gain: 1.12,
       pulse: {
         gains: [1],
         offsets: [0],
@@ -135,13 +135,13 @@ export const CAR_PRESETS: CarPreset[] = [
         pipes: [[1.5, 0.3]]
       },
       evJet: {
-        baseFreq: 66,
-        maxFreq: 310,
-        chordRatios: [1, 1.5, 2.0, 3.0], // 更硬朗的强五度加力共鸣
-        chordMix: 0.52,
-        jetNoiseMix: 1.0, // 满血喷口气流轰鸣
-        turbineWhineMix: 0.92, // 鲜明战斗机涡扇尖啸
-        regenGlow: 0.65
+        baseFreq: 49, // 极深沉 G1 喷气发动机舱低鸣
+        maxFreq: 148,
+        chordRatios: [1, 1.25, 1.5, 2.0], // 厚重工业涡扇共鸣和弦
+        chordMix: 0.62,
+        jetNoiseMix: 1.0, // 满血宽体客机/战机低频喷口轰鸣
+        turbineWhineMix: 0.48, // 温润低通化后的涡扇推进声（零刺耳）
+        regenGlow: 0.7
       }
     }
   },

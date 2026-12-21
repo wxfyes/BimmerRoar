@@ -158,6 +158,50 @@ function buildPeriodicWave(ctx: AudioContext, preset: CarPreset): PeriodicWave {
   return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
 }
 
+/** 生成立体声 IMAX 电影厅堂平滑混响 IR（专为 BMW IconicSounds 营造包裹整个车厢的温暖空间感） */
+function createCinemaHallIR(ctx: AudioContext, decay = 1.15): AudioBuffer {
+  const sr = ctx.sampleRate;
+  const len = Math.floor(sr * decay);
+  const buf = ctx.createBuffer(2, len, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buf.getChannelData(ch);
+    const rand = mulberry32(ch === 0 ? 0x20261111 : 0x20269999);
+    let lp1 = 0;
+    let lp2 = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      // 柔和渐入 + 丝滑大厅指数衰减，无任何刺耳高频毛刺
+      const fadeIn = Math.min(1, t / 0.035);
+      const env = fadeIn * Math.exp(-t / (decay * 0.34));
+      const w = rand() * 2 - 1;
+      lp1 += 0.14 * (w - lp1);
+      lp2 += 0.18 * (lp1 - lp2);
+      data[i] = lp2 * env * 0.65;
+    }
+  }
+  return buf;
+}
+
+/** 生成粉红低频喷气气流噪声（比白噪声温暖厚重 10 倍，接近机舱内真实喷气轰鸣） */
+function createPinkNoiseBuffer(ctx: AudioContext, seconds = 3.0): AudioBuffer {
+  const len = Math.floor(ctx.sampleRate * seconds);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+  for (let i = 0; i < len; i++) {
+    const white = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.96900 * b2 + white * 0.1538520;
+    b3 = 0.86650 * b3 + white * 0.3104856;
+    b4 = 0.55000 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.0168980;
+    data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+    b6 = white * 0.115926;
+  }
+  return buf;
+}
+
 /** 生成极短静音 WAV Data URL，用于唤醒 iOS / 无线 CarPlay 的媒体音频输出路由 */
 function createSilentWavUrl(): string {
   const sampleRate = 8000;
@@ -232,17 +276,21 @@ export class EngineAudio {
   private scFilter: BiquadFilterNode | null = null;
   private scGain: GainNode | null = null;
 
-  // 纯电科幻起飞 / 汉斯·季默 IconicSounds 专属合成通道
+  // 纯电电影级 IMAX 科幻起飞 / 汉斯·季默 IconicSounds 专属合成通道
   private jetChordOscs: OscillatorNode[] = [];
-  private jetChordFilter: BiquadFilterNode | null = null;
+  private jetChordFilter1: BiquadFilterNode | null = null;
+  private jetChordFilter2: BiquadFilterNode | null = null;
   private jetChordGain: GainNode | null = null;
   private jetNoiseFilter: BiquadFilterNode | null = null;
   private jetNoiseGain: GainNode | null = null;
-  private jetWhineOsc: OscillatorNode | null = null;
-  private jetWhineGain: GainNode | null = null;
-  private jetSubOsc: OscillatorNode | null = null;
+  private jetAirFilter: BiquadFilterNode | null = null;
+  private jetAirGain: GainNode | null = null;
+  private jetSubOscA: OscillatorNode | null = null;
+  private jetSubOscB: OscillatorNode | null = null;
   private jetSubGain: GainNode | null = null;
+  private jetHallConvolver: ConvolverNode | null = null;
   private jetMasterBus: GainNode | null = null;
+  private jetBreathPhase = 0;
 
   // 混音总控与防破音限幅
   private mainComp: DynamicsCompressorNode | null = null;
@@ -252,6 +300,7 @@ export class EngineAudio {
   private masterGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
+  private pinkNoiseBuffer: AudioBuffer | null = null;
   private popBuffers: AudioBuffer[] = [];
   private preset: CarPreset;
   private settings: AudioSettings;
@@ -407,6 +456,7 @@ export class EngineAudio {
 
   private async buildGraph(ctx: AudioContext): Promise<void> {
     this.noiseBuffer = createNoiseBuffer(ctx, 2.5);
+    this.pinkNoiseBuffer = createPinkNoiseBuffer(ctx, 3.0);
 
     if (ctx.audioWorklet) {
       try {
@@ -563,66 +613,98 @@ export class EngineAudio {
     this.scOsc.connect(this.scFilter);
     this.scFilter.connect(this.scGain);
 
-    // --- 纯电科幻起飞 / BMW IconicSounds 专属合成通道 ---
+    // --- 纯电 IMAX 电影院级低沉起飞 / BMW IconicSounds 专属合成通道 ---
     this.jetMasterBus = ctx.createGain();
     this.jetMasterBus.gain.value = 0;
 
-    this.jetChordFilter = ctx.createBiquadFilter();
-    this.jetChordFilter.type = 'lowpass';
-    this.jetChordFilter.frequency.value = 1100;
-    this.jetChordFilter.Q.value = 1.4;
+    // 双级 24dB/oct 极温润低通滤波器（彻底消灭锯齿电子尖刺，变成好莱坞低音铜管与大提琴质感）
+    this.jetChordFilter1 = ctx.createBiquadFilter();
+    this.jetChordFilter1.type = 'lowpass';
+    this.jetChordFilter1.frequency.value = 420;
+    this.jetChordFilter1.Q.value = 0.85;
+
+    this.jetChordFilter2 = ctx.createBiquadFilter();
+    this.jetChordFilter2.type = 'lowpass';
+    this.jetChordFilter2.frequency.value = 680;
+    this.jetChordFilter2.Q.value = 0.7;
+
     this.jetChordGain = ctx.createGain();
     this.jetChordGain.gain.value = 0;
 
-    // 4 声部失谐星际和弦（模拟汉斯·季默管弦电子音墙）
-    const oscTypes: OscillatorType[] = ['sawtooth', 'triangle', 'sawtooth', 'sine'];
-    this.jetChordOscs = oscTypes.map((type, idx) => {
+    // 6 声部宽阔失谐模拟铜管/管弦合声（成对左右微失谐，彻底告别干瘪单薄电子琴感）
+    const padTypes: OscillatorType[] = ['sawtooth', 'sawtooth', 'triangle', 'triangle', 'sine', 'triangle'];
+    const padWeights = [0.28, 0.28, 0.24, 0.22, 0.26, 0.16];
+    this.jetChordOscs = padTypes.map((type, idx) => {
       const osc = ctx.createOscillator();
       osc.type = type;
       const g = ctx.createGain();
-      g.gain.value = idx === 0 ? 0.42 : idx === 1 ? 0.34 : idx === 2 ? 0.24 : 0.28;
+      g.gain.value = padWeights[idx];
       osc.connect(g);
-      g.connect(this.jetChordFilter!);
+      g.connect(this.jetChordFilter1!);
       return osc;
     });
-    this.jetChordFilter.connect(this.jetChordGain);
+    this.jetChordFilter1.connect(this.jetChordFilter2);
+    this.jetChordFilter2.connect(this.jetChordGain);
 
-    // 喷气发动机气流轰鸣噪声支路
+    // 宽体机舱低沉喷气轰鸣（粉红噪声经柔和低通，像隔着客机舷窗听到的浑厚引擎推进）
     const jetNoiseSrc = ctx.createBufferSource();
-    jetNoiseSrc.buffer = this.noiseBuffer;
+    jetNoiseSrc.buffer = this.pinkNoiseBuffer;
     jetNoiseSrc.loop = true;
     this.jetNoiseFilter = ctx.createBiquadFilter();
-    this.jetNoiseFilter.type = 'bandpass';
+    this.jetNoiseFilter.type = 'lowpass';
     this.jetNoiseFilter.Q.value = 1.1;
-    this.jetNoiseFilter.frequency.value = 480;
+    this.jetNoiseFilter.frequency.value = 260;
     this.jetNoiseGain = ctx.createGain();
     this.jetNoiseGain.gain.value = 0;
     jetNoiseSrc.connect(this.jetNoiseFilter);
     this.jetNoiseFilter.connect(this.jetNoiseGain);
 
-    // 涡扇转子起飞啸叫支路
-    this.jetWhineOsc = ctx.createOscillator();
-    this.jetWhineOsc.type = 'sine';
-    this.jetWhineGain = ctx.createGain();
-    this.jetWhineGain.gain.value = 0;
-    this.jetWhineOsc.connect(this.jetWhineGain);
+    // 柔化涡扇空气滑流声（宽带通粉红噪声代替刺耳正弦警报，听感丝滑高级）
+    const jetAirSrc = ctx.createBufferSource();
+    jetAirSrc.buffer = this.pinkNoiseBuffer;
+    jetAirSrc.loop = true;
+    this.jetAirFilter = ctx.createBiquadFilter();
+    this.jetAirFilter.type = 'bandpass';
+    this.jetAirFilter.Q.value = 2.6;
+    this.jetAirFilter.frequency.value = 520;
+    this.jetAirGain = ctx.createGain();
+    this.jetAirGain.gain.value = 0;
+    jetAirSrc.connect(this.jetAirFilter);
+    this.jetAirFilter.connect(this.jetAirGain);
 
-    // 纯电推背低音炮支路
-    this.jetSubOsc = ctx.createOscillator();
-    this.jetSubOsc.type = 'sine';
+    // IMAX 影院级双低音炮铺底（±0.55Hz 轻微拍频产生真实低频呼吸震颤，专喂宝马座椅下低音炮）
+    this.jetSubOscA = ctx.createOscillator();
+    this.jetSubOscA.type = 'sine';
+    this.jetSubOscB = ctx.createOscillator();
+    this.jetSubOscB.type = 'triangle';
+    const jetSubBLp = ctx.createBiquadFilter();
+    jetSubBLp.type = 'lowpass';
+    jetSubBLp.frequency.value = 115;
+    const jetSubBGain = ctx.createGain();
+    jetSubBGain.gain.value = 0.42;
     this.jetSubGain = ctx.createGain();
     this.jetSubGain.gain.value = 0;
-    this.jetSubOsc.connect(this.jetSubGain);
+    this.jetSubOscA.connect(this.jetSubGain);
+    this.jetSubOscB.connect(jetSubBLp);
+    jetSubBLp.connect(jetSubBGain);
+    jetSubBGain.connect(this.jetSubGain);
 
-    // 合并进纯电总线（也接入排气管/空间卷积混响，制造辽阔的科幻太空厅堂感）
+    // 专属 1.15s IMAX 立体声大厅混响（把声场撑满整个车厢）
+    this.jetHallConvolver = ctx.createConvolver();
+    this.jetHallConvolver.buffer = createCinemaHallIR(ctx, 1.15);
+    const jetDry = ctx.createGain();
+    jetDry.gain.value = 0.65;
     const jetWet = ctx.createGain();
-    jetWet.gain.value = 0.55;
-    this.jetChordGain.connect(this.jetMasterBus);
-    this.jetChordGain.connect(this.convolver);
+    jetWet.gain.value = 0.72;
+
+    this.jetChordGain.connect(jetDry);
+    this.jetChordGain.connect(this.jetHallConvolver);
+    this.jetAirGain.connect(this.jetHallConvolver);
+    jetDry.connect(this.jetMasterBus);
+    this.jetHallConvolver.connect(jetWet);
+    jetWet.connect(this.jetMasterBus);
     this.jetNoiseGain.connect(this.jetMasterBus);
-    this.jetWhineGain.connect(this.jetMasterBus);
     this.jetSubGain.connect(this.jetMasterBus);
-    this.convolver.connect(jetWet);
 
     // --- 总线压缩与双级限幅 ---
     this.mainComp = ctx.createDynamicsCompressor();
@@ -679,8 +761,9 @@ export class EngineAudio {
     this.scOsc.start();
     this.jetChordOscs.forEach((o) => o.start());
     jetNoiseSrc.start();
-    this.jetWhineOsc.start();
-    this.jetSubOsc.start();
+    jetAirSrc.start();
+    this.jetSubOscA.start();
+    this.jetSubOscB.start();
   }
 
   private applyPresetNodes(): void {
@@ -871,7 +954,7 @@ export class EngineAudio {
     this.masterGain?.gain.setTargetAtTime(cfg.volume * muteFactor, now, muteFactor < 0.1 ? 0.45 : 0.04);
 
     // =========================================================================
-    // 模式 A：纯电科幻起飞 / BMW IconicSounds (kind === 'ev-jet')
+    // 模式 A：IMAX 电影级低沉起飞 / BMW IconicSounds (kind === 'ev-jet')
     // =========================================================================
     if (p.kind === 'ev-jet' && s.evJet) {
       // 关闭燃油引擎支路
@@ -885,61 +968,89 @@ export class EngineAudio {
       }
 
       const jet = s.evJet;
-      const speedNorm = Math.max(0, Math.min(1, speedKmh / 150));
+      const speedNorm = Math.max(0, Math.min(1, speedKmh / 160));
       const rpmNorm = Math.max(
         0,
         Math.min(1, (rpmInput - p.idleRpm) / Math.max(1000, p.redlineRpm - p.idleRpm))
       );
-      // 综合车速与电门深度的推进能量（静止怠速极柔，踩下电门立刻像飞机推力拉升）
-      const thrust = Math.max(speedNorm * 0.78, rpmNorm * 0.92);
-      const toneScale = Math.pow(2, cfg.tone * 0.4);
 
-      const fund = (jet.baseFreq + (jet.maxFreq - jet.baseFreq) * Math.pow(thrust, 0.88)) * toneScale;
+      // 静止彻底安静（0 嗡嗡底噪），一动车或踩下电门即如影院配乐丝滑涌起
+      const activeMotion = Math.max(0, Math.min(1, speedKmh / 6 + Math.max(0, loadInput - 0.08) * 1.4));
+      const thrust = Math.max(speedNorm * 0.72, rpmNorm * 0.85);
+      const toneScale = Math.pow(2, cfg.tone * 0.35);
+
+      // 缓慢有机呼吸 LFO（0.45Hz），消除机械静态电子感
+      this.jetBreathPhase += dt * 0.45 * Math.PI * 2;
+      const breath = 1 + Math.sin(this.jetBreathPhase) * 0.012;
+
+      // 克制深沉的根音滑升（保持在大提琴/铜管低沉区间，不飙尖刺耳高频）
+      const fund = (jet.baseFreq + (jet.maxFreq - jet.baseFreq) * Math.pow(thrust, 0.78)) * toneScale;
       const ratios = jet.chordRatios;
+      const regenShift = overrun ? 0.943 : 1.0 + loadInput * 0.018; // 松电门温柔下滑半音营造回收感
 
-      // 4 声部动态滑音和弦（松油门动能回收时略降半音制造空灵余韵）
-      const regenDetune = overrun ? 0.96 : 1.0 + loadInput * 0.025;
+      // 6 声部温暖失谐铜管/大提琴合声
+      const voiceSpecs = [
+        { r: ratios[0] ?? 1, detune: 0.994 },
+        { r: ratios[0] ?? 1, detune: 1.006 },
+        { r: ratios[1] ?? 1.498, detune: 0.996 },
+        { r: ratios[1] ?? 1.498, detune: 1.004 },
+        { r: ratios[2] ?? 2.0, detune: 1.0 },
+        { r: ratios[3] ?? 2.996, detune: 1.003 }
+      ];
       this.jetChordOscs.forEach((osc, i) => {
-        const r = ratios[i % ratios.length] || 1;
-        // 轻微微失谐营造宽广立体声弦乐/飞船质感
-        const detune = i === 2 ? 1.004 : i === 3 ? 0.997 : 1.0;
-        osc.frequency.setTargetAtTime(Math.min(6000, fund * r * regenDetune * detune), now, 0.045);
+        const spec = voiceSpecs[i] || voiceSpecs[0];
+        const f = Math.min(1400, fund * spec.r * spec.detune * regenShift * breath);
+        osc.frequency.setTargetAtTime(f, now, 0.09);
       });
 
-      const chordCut = Math.min(
-        8500,
-        (360 + 2600 * thrust + 1400 * loadInput) * toneScale * (overrun ? 0.65 : 1)
+      // 核心秘诀：随踩电门温柔打开滤波器大门（180Hz -> 920Hz），营造影院 BWAAAM 铜管涌起感
+      const padCutoff = Math.min(
+        1350,
+        (165 + 480 * thrust + 420 * loadInput) * toneScale * (overrun ? 0.58 : 1)
       );
-      this.jetChordFilter?.frequency.setTargetAtTime(chordCut, now, 0.05);
+      this.jetChordFilter1?.frequency.setTargetAtTime(padCutoff, now, 0.08);
+      this.jetChordFilter2?.frequency.setTargetAtTime(padCutoff * 1.35, now, 0.09);
 
       const chordLevel =
+        activeMotion *
         jet.chordMix *
-        (0.08 + 0.42 * thrust + 0.36 * loadInput + (overrun ? jet.regenGlow * 0.22 * speedNorm : 0)) *
+        (0.18 + 0.36 * thrust + 0.44 * loadInput + (overrun ? jet.regenGlow * 0.24 * speedNorm : 0)) *
         (0.75 + 0.35 * cfg.intensity);
-      this.jetChordGain?.gain.setTargetAtTime(chordLevel, now, 0.05);
+      this.jetChordGain?.gain.setTargetAtTime(chordLevel, now, 0.08);
 
-      // 喷气尾流低中频气流扫频
-      const jetNoiseFreq = (280 + 2400 * thrust + 900 * loadInput) * toneScale;
-      this.jetNoiseFilter?.frequency.setTargetAtTime(Math.min(7200, jetNoiseFreq), now, 0.05);
+      // 宽体客机机舱低沉喷气引擎轰鸣（低通粉红噪声 130Hz -> 620Hz，厚实丝滑无沙沙刺耳）
+      const jetNoiseCut = (130 + 360 * thrust + 260 * loadInput) * toneScale;
+      this.jetNoiseFilter?.frequency.setTargetAtTime(Math.min(820, jetNoiseCut), now, 0.08);
       const jetNoiseLvl =
-        jet.jetNoiseMix * (0.04 + 0.42 * loadInput * (0.35 + 0.65 * thrust) + 0.16 * thrust);
-      this.jetNoiseGain?.gain.setTargetAtTime(jetNoiseLvl, now, 0.05);
+        activeMotion *
+        jet.jetNoiseMix *
+        (0.12 + 0.52 * loadInput * (0.35 + 0.65 * thrust) + 0.22 * thrust);
+      this.jetNoiseGain?.gain.setTargetAtTime(jetNoiseLvl, now, 0.08);
 
-      // 涡扇起飞高频啸叫（飞机离地标志性声音）
-      const whineFreq = (650 + 3600 * Math.pow(thrust, 0.9) + 500 * loadInput) * toneScale;
-      this.jetWhineOsc?.frequency.setTargetAtTime(Math.min(7500, whineFreq), now, 0.045);
-      const whineLvl =
-        jet.turbineWhineMix * (0.01 + 0.16 * thrust * (0.45 + 0.75 * loadInput)) * (0.7 + 0.4 * cfg.intensity);
-      this.jetWhineGain?.gain.setTargetAtTime(whineLvl, now, 0.05);
+      // 柔化涡扇滑流声（宽带通空气流动感，绝不尖叫）
+      const airFreq = (280 + 820 * Math.pow(thrust, 0.85) + 260 * loadInput) * toneScale;
+      this.jetAirFilter?.frequency.setTargetAtTime(Math.min(1650, airFreq), now, 0.08);
+      const airLvl =
+        activeMotion *
+        jet.turbineWhineMix *
+        (0.06 + 0.38 * thrust * (0.4 + 0.7 * loadInput)) *
+        (0.7 + 0.35 * cfg.intensity);
+      this.jetAirGain?.gain.setTargetAtTime(airLvl, now, 0.09);
 
-      // 宝马座椅下低音炮推背共鸣
-      const subF = Math.max(42, Math.min(98, fund * 0.55));
-      this.jetSubOsc?.frequency.setTargetAtTime(subF, now, 0.04);
+      // IMAX 影院双低音炮铺底（锁定 46~88Hz 座椅共振黄金带 + 0.55Hz 缓慢拍频）
+      let subF = fund * 0.75;
+      while (subF > 88) subF *= 0.5;
+      while (subF < 46) subF *= 1.5;
+      this.jetSubOscA?.frequency.setTargetAtTime(subF, now, 0.07);
+      this.jetSubOscB?.frequency.setTargetAtTime(subF + 0.55, now, 0.07);
       const subLvl =
-        (s.subBassWeight ?? 0.9) * cfg.subBass * (0.08 + 0.45 * loadInput + 0.25 * thrust);
-      this.jetSubGain?.gain.setTargetAtTime(subLvl, now, 0.045);
+        activeMotion *
+        (s.subBassWeight ?? 1.2) *
+        cfg.subBass *
+        (0.14 + 0.48 * loadInput + 0.24 * thrust);
+      this.jetSubGain?.gain.setTargetAtTime(subLvl, now, 0.07);
 
-      this.jetMasterBus?.gain.setTargetAtTime(s.gain, now, 0.05);
+      this.jetMasterBus?.gain.setTargetAtTime(s.gain, now, 0.07);
       return { bovFired: false };
     }
 
