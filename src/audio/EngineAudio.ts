@@ -1,4 +1,4 @@
-import type { AudioSettings, CarPreset } from '../types/engine';
+import type { AudioSettings, CarPreset, DriveMode } from '../types/engine';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -158,25 +158,21 @@ function buildPeriodicWave(ctx: AudioContext, preset: CarPreset): PeriodicWave {
   return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
 }
 
-/** 生成立体声 IMAX 电影厅堂平滑混响 IR（专为 BMW IconicSounds 营造包裹整个车厢的温暖空间感） */
-function createCinemaHallIR(ctx: AudioContext, decay = 1.15): AudioBuffer {
+/** 生成紧致座舱声场润色 IR（极短 0.24s，彻底告别山洞空洞感，保留高级紧致立体感） */
+function createCinemaHallIR(ctx: AudioContext, decay = 0.24): AudioBuffer {
   const sr = ctx.sampleRate;
   const len = Math.floor(sr * decay);
   const buf = ctx.createBuffer(2, len, sr);
   for (let ch = 0; ch < 2; ch++) {
     const data = buf.getChannelData(ch);
     const rand = mulberry32(ch === 0 ? 0x20261111 : 0x20269999);
-    let lp1 = 0;
-    let lp2 = 0;
+    let lp = 0;
     for (let i = 0; i < len; i++) {
       const t = i / sr;
-      // 柔和渐入 + 丝滑大厅指数衰减，无任何刺耳高频毛刺
-      const fadeIn = Math.min(1, t / 0.035);
-      const env = fadeIn * Math.exp(-t / (decay * 0.34));
+      const env = Math.exp(-t / (decay * 0.28));
       const w = rand() * 2 - 1;
-      lp1 += 0.14 * (w - lp1);
-      lp2 += 0.18 * (lp1 - lp2);
-      data[i] = lp2 * env * 0.65;
+      lp += 0.22 * (w - lp);
+      data[i] = lp * env * 0.42;
     }
   }
   return buf;
@@ -291,6 +287,7 @@ export class EngineAudio {
   private jetHallConvolver: ConvolverNode | null = null;
   private jetMasterBus: GainNode | null = null;
   private jetBreathPhase = 0;
+  private jetFormantEQ: BiquadFilterNode | null = null;
 
   // 混音总控与防破音限幅
   private mainComp: DynamicsCompressorNode | null = null;
@@ -312,6 +309,8 @@ export class EngineAudio {
   private attackTimer = 0;
   private attackCooldown = 0;
   private idleStillTimer = 0;
+  private cruiseTimer = 0; // 定速巡航持续计时（用于自动关闭排气阀门/电车温柔退隐）
+  private cruiseCalm = 0; // 0 = 激进开阀, 1 = 平稳巡航收阀
   private lopePhase = 0;
   private starterFlareTimer = 0;
 
@@ -689,17 +688,24 @@ export class EngineAudio {
     jetSubBLp.connect(jetSubBGain);
     jetSubBGain.connect(this.jetSubGain);
 
-    // 专属 1.15s IMAX 立体声大厅混响（把声场撑满整个车厢）
-    this.jetHallConvolver = ctx.createConvolver();
-    this.jetHallConvolver.buffer = createCinemaHallIR(ctx, 1.15);
-    const jetDry = ctx.createGain();
-    jetDry.gain.value = 0.65;
-    const jetWet = ctx.createGain();
-    jetWet.gain.value = 0.72;
+    // 紧致座舱微润色（彻底告别山洞空洞感：高比例干声 + 极克制短尾音 + 动态共振峰贴身质感）
+    this.jetFormantEQ = ctx.createBiquadFilter();
+    this.jetFormantEQ.type = 'peaking';
+    this.jetFormantEQ.frequency.value = 340;
+    this.jetFormantEQ.Q.value = 1.6;
+    this.jetFormantEQ.gain.value = 5.5;
 
-    this.jetChordGain.connect(jetDry);
-    this.jetChordGain.connect(this.jetHallConvolver);
-    this.jetAirGain.connect(this.jetHallConvolver);
+    this.jetHallConvolver = ctx.createConvolver();
+    this.jetHallConvolver.buffer = createCinemaHallIR(ctx, 0.24);
+    const jetDry = ctx.createGain();
+    jetDry.gain.value = 0.94;
+    const jetWet = ctx.createGain();
+    jetWet.gain.value = 0.14;
+
+    this.jetChordGain.connect(this.jetFormantEQ);
+    this.jetFormantEQ.connect(jetDry);
+    this.jetFormantEQ.connect(this.jetHallConvolver);
+    this.jetAirGain.connect(jetDry);
     jetDry.connect(this.jetMasterBus);
     this.jetHallConvolver.connect(jetWet);
     jetWet.connect(this.jetMasterBus);
@@ -923,13 +929,14 @@ export class EngineAudio {
     src.stop(now + 0.44);
   }
 
-  /** 实时更新所有音频节点参数 */
+  /** 实时更新所有音频节点参数（按 节能/舒适/运动/赛道 四个驾驶模式实时控制排气阀门与声场） */
   public update(
     rpmInput: number,
     loadInput: number,
     overrun: boolean,
     speedKmh: number,
-    dt: number
+    dt: number,
+    driveMode: DriveMode = 'sport'
   ): { bovFired: boolean } {
     if (!this.ctx || !this.running) return { bovFired: false };
 
@@ -937,6 +944,16 @@ export class EngineAudio {
     const p = this.preset;
     const s = p.sound;
     const cfg = this.settings;
+
+    // 四个驾驶模式的真实听感标定（一按就能明显听出阀门开闭、低频厚度、高频亮度与回火区别）
+    const modeSpec =
+      driveMode === 'eco'
+        ? { vol: 0.56, cut: 0.54, sub: 0.55, cruiseCalmMax: 1.0, jetEnergy: 0.52, jetAir: 0.4 }
+        : driveMode === 'comfort'
+          ? { vol: 0.8, cut: 0.78, sub: 0.82, cruiseCalmMax: 0.9, jetEnergy: 0.8, jetAir: 0.72 }
+          : driveMode === 'track'
+            ? { vol: 1.24, cut: 1.38, sub: 1.28, cruiseCalmMax: 0.08, jetEnergy: 1.28, jetAir: 1.35 }
+            : { vol: 1.05, cut: 1.12, sub: 1.08, cruiseCalmMax: 0.45, jetEnergy: 1.05, jetAir: 1.05 };
 
     // 随车速音量补偿 & 怠速静音（燃油/纯电共用）
     let speedDb = 0;
@@ -953,11 +970,21 @@ export class EngineAudio {
     const muteFactor = cfg.idleMute && this.idleStillTimer > 2.0 ? 0.0001 : 1.0;
     this.masterGain?.gain.setTargetAtTime(cfg.volume * muteFactor, now, muteFactor < 0.1 ? 0.45 : 0.04);
 
+    // 定速巡航状态检测：车速 > 18 km/h 且低负载匀速持续 > 1.0s 时自动平滑收阀/退隐（赛道模式几乎不收阀）
+    const isSteadyCruise = speedKmh > 18 && !overrun && loadInput < 0.24;
+    if (isSteadyCruise) {
+      this.cruiseTimer += dt;
+    } else {
+      this.cruiseTimer = 0;
+    }
+    const targetCalm = this.cruiseTimer > 1.0 ? modeSpec.cruiseCalmMax : 0;
+    const calmTau = targetCalm > this.cruiseCalm ? 1.0 : 0.07;
+    this.cruiseCalm += (targetCalm - this.cruiseCalm) * (1 - Math.exp(-dt / calmTau));
+
     // =========================================================================
-    // 模式 A：IMAX 电影级低沉起飞 / BMW IconicSounds (kind === 'ev-jet')
+    // 模式 A：紧致原厂感 BMW IconicSounds / 宽体机起飞 (kind === 'ev-jet')
     // =========================================================================
     if (p.kind === 'ev-jet' && s.evJet) {
-      // 关闭燃油引擎支路
       this.engineLevel?.gain.setTargetAtTime(0.0001, now, 0.04);
       this.subGain?.gain.setTargetAtTime(0.0001, now, 0.04);
       this.intakeGain?.gain.setTargetAtTime(0.0001, now, 0.04);
@@ -974,83 +1001,95 @@ export class EngineAudio {
         Math.min(1, (rpmInput - p.idleRpm) / Math.max(1000, p.redlineRpm - p.idleRpm))
       );
 
-      // 静止彻底安静（0 嗡嗡底噪），一动车或踩下电门即如影院配乐丝滑涌起
       const activeMotion = Math.max(0, Math.min(1, speedKmh / 6 + Math.max(0, loadInput - 0.08) * 1.4));
       const thrust = Math.max(speedNorm * 0.72, rpmNorm * 0.85);
       const toneScale = Math.pow(2, cfg.tone * 0.35);
 
-      // 缓慢有机呼吸 LFO（0.45Hz），消除机械静态电子感
-      this.jetBreathPhase += dt * 0.45 * Math.PI * 2;
-      const breath = 1 + Math.sin(this.jetBreathPhase) * 0.012;
+      const evCruiseAtten = 1 - this.cruiseCalm * 0.68;
 
-      // 克制深沉的根音滑升（保持在大提琴/铜管低沉区间，不飙尖刺耳高频）
-      const fund = (jet.baseFreq + (jet.maxFreq - jet.baseFreq) * Math.pow(thrust, 0.78)) * toneScale;
+      this.jetBreathPhase += dt * 0.55 * Math.PI * 2;
+      const breath = 1 + Math.sin(this.jetBreathPhase) * 0.008;
+
+      // 驾驶模式影响电驱基音张力与谐波亮度（节能低柔、舒适温暖、运动紧致推背、赛道暴躁高能）
+      const pitchShift = driveMode === 'eco' ? 0.86 : driveMode === 'comfort' ? 0.96 : driveMode === 'track' ? 1.12 : 1.03;
+      const fund = (jet.baseFreq + (jet.maxFreq - jet.baseFreq) * Math.pow(thrust, 0.85)) * toneScale * pitchShift;
       const ratios = jet.chordRatios;
-      const regenShift = overrun ? 0.943 : 1.0 + loadInput * 0.018; // 松电门温柔下滑半音营造回收感
+      const regenShift = overrun ? 0.943 : 1.0 + loadInput * 0.022;
 
-      // 6 声部温暖失谐铜管/大提琴合声
       const voiceSpecs = [
-        { r: ratios[0] ?? 1, detune: 0.994 },
-        { r: ratios[0] ?? 1, detune: 1.006 },
-        { r: ratios[1] ?? 1.498, detune: 0.996 },
-        { r: ratios[1] ?? 1.498, detune: 1.004 },
+        { r: ratios[0] ?? 1, detune: 0.996 },
+        { r: ratios[0] ?? 1, detune: 1.004 },
+        { r: ratios[1] ?? 1.498, detune: 0.997 },
+        { r: ratios[1] ?? 1.498, detune: 1.003 },
         { r: ratios[2] ?? 2.0, detune: 1.0 },
-        { r: ratios[3] ?? 2.996, detune: 1.003 }
+        { r: ratios[3] ?? 2.996, detune: 1.002 }
       ];
       this.jetChordOscs.forEach((osc, i) => {
         const spec = voiceSpecs[i] || voiceSpecs[0];
-        const f = Math.min(1400, fund * spec.r * spec.detune * regenShift * breath);
-        osc.frequency.setTargetAtTime(f, now, 0.09);
+        const f = Math.min(1850, fund * spec.r * spec.detune * regenShift * breath);
+        osc.frequency.setTargetAtTime(f, now, 0.055);
       });
 
-      // 核心秘诀：随踩电门温柔打开滤波器大门（180Hz -> 920Hz），营造影院 BWAAAM 铜管涌起感
+      const formantFreq =
+        (220 + 680 * thrust + 380 * loadInput) * toneScale * modeSpec.cut * (1 - this.cruiseCalm * 0.35);
+      this.jetFormantEQ?.frequency.setTargetAtTime(Math.max(150, Math.min(1650, formantFreq)), now, 0.06);
+
       const padCutoff = Math.min(
-        1350,
-        (165 + 480 * thrust + 420 * loadInput) * toneScale * (overrun ? 0.58 : 1)
+        2200,
+        (220 + 680 * thrust + 580 * loadInput) *
+          toneScale *
+          modeSpec.cut *
+          (overrun ? 0.55 : 1 - this.cruiseCalm * 0.42)
       );
-      this.jetChordFilter1?.frequency.setTargetAtTime(padCutoff, now, 0.08);
-      this.jetChordFilter2?.frequency.setTargetAtTime(padCutoff * 1.35, now, 0.09);
+      this.jetChordFilter1?.frequency.setTargetAtTime(Math.max(130, padCutoff), now, 0.055);
+      this.jetChordFilter2?.frequency.setTargetAtTime(Math.max(180, padCutoff * 1.4), now, 0.06);
 
       const chordLevel =
         activeMotion *
+        evCruiseAtten *
+        modeSpec.jetEnergy *
         jet.chordMix *
-        (0.18 + 0.36 * thrust + 0.44 * loadInput + (overrun ? jet.regenGlow * 0.24 * speedNorm : 0)) *
+        (0.16 + 0.34 * thrust + 0.52 * loadInput + (overrun ? jet.regenGlow * 0.24 * speedNorm : 0)) *
         (0.75 + 0.35 * cfg.intensity);
-      this.jetChordGain?.gain.setTargetAtTime(chordLevel, now, 0.08);
+      this.jetChordGain?.gain.setTargetAtTime(chordLevel, now, 0.06);
 
-      // 宽体客机机舱低沉喷气引擎轰鸣（低通粉红噪声 130Hz -> 620Hz，厚实丝滑无沙沙刺耳）
-      const jetNoiseCut = (130 + 360 * thrust + 260 * loadInput) * toneScale;
-      this.jetNoiseFilter?.frequency.setTargetAtTime(Math.min(820, jetNoiseCut), now, 0.08);
+      const jetNoiseCut =
+        (150 + 440 * thrust + 320 * loadInput) * toneScale * modeSpec.cut * (1 - this.cruiseCalm * 0.38);
+      this.jetNoiseFilter?.frequency.setTargetAtTime(Math.max(110, Math.min(1150, jetNoiseCut)), now, 0.06);
       const jetNoiseLvl =
         activeMotion *
+        evCruiseAtten *
+        modeSpec.jetAir *
         jet.jetNoiseMix *
-        (0.12 + 0.52 * loadInput * (0.35 + 0.65 * thrust) + 0.22 * thrust);
-      this.jetNoiseGain?.gain.setTargetAtTime(jetNoiseLvl, now, 0.08);
+        (0.1 + 0.52 * loadInput * (0.35 + 0.65 * thrust) + 0.18 * thrust);
+      this.jetNoiseGain?.gain.setTargetAtTime(jetNoiseLvl, now, 0.06);
 
-      // 柔化涡扇滑流声（宽带通空气流动感，绝不尖叫）
-      const airFreq = (280 + 820 * Math.pow(thrust, 0.85) + 260 * loadInput) * toneScale;
-      this.jetAirFilter?.frequency.setTargetAtTime(Math.min(1650, airFreq), now, 0.08);
+      const airFreq = (320 + 950 * Math.pow(thrust, 0.85) + 320 * loadInput) * toneScale * modeSpec.cut;
+      this.jetAirFilter?.frequency.setTargetAtTime(Math.max(180, Math.min(2100, airFreq)), now, 0.06);
       const airLvl =
         activeMotion *
+        evCruiseAtten *
+        modeSpec.jetAir *
         jet.turbineWhineMix *
-        (0.06 + 0.38 * thrust * (0.4 + 0.7 * loadInput)) *
+        (0.05 + 0.38 * thrust * (0.4 + 0.72 * loadInput)) *
         (0.7 + 0.35 * cfg.intensity);
-      this.jetAirGain?.gain.setTargetAtTime(airLvl, now, 0.09);
+      this.jetAirGain?.gain.setTargetAtTime(airLvl, now, 0.06);
 
-      // IMAX 影院双低音炮铺底（锁定 46~88Hz 座椅共振黄金带 + 0.55Hz 缓慢拍频）
-      let subF = fund * 0.75;
-      while (subF > 88) subF *= 0.5;
-      while (subF < 46) subF *= 1.5;
-      this.jetSubOscA?.frequency.setTargetAtTime(subF, now, 0.07);
-      this.jetSubOscB?.frequency.setTargetAtTime(subF + 0.55, now, 0.07);
+      let subF = fund * 0.85;
+      while (subF > 96) subF *= 0.5;
+      while (subF < 50) subF *= 1.5;
+      this.jetSubOscA?.frequency.setTargetAtTime(subF, now, 0.05);
+      this.jetSubOscB?.frequency.setTargetAtTime(subF + 0.4, now, 0.05);
       const subLvl =
         activeMotion *
-        (s.subBassWeight ?? 1.2) *
+        evCruiseAtten *
+        modeSpec.sub *
+        (s.subBassWeight ?? 1.1) *
         cfg.subBass *
-        (0.14 + 0.48 * loadInput + 0.24 * thrust);
-      this.jetSubGain?.gain.setTargetAtTime(subLvl, now, 0.07);
+        (0.12 + 0.48 * loadInput + 0.2 * thrust);
+      this.jetSubGain?.gain.setTargetAtTime(subLvl, now, 0.055);
 
-      this.jetMasterBus?.gain.setTargetAtTime(s.gain, now, 0.07);
+      this.jetMasterBus?.gain.setTargetAtTime(s.gain, now, 0.055);
       return { bovFired: false };
     }
 
@@ -1117,19 +1156,25 @@ export class EngineAudio {
     this.oscA?.frequency.setTargetAtTime(baseFreq, now, 0.015);
     this.oscB?.frequency.setTargetAtTime(baseFreq * 1.004, now, 0.015);
 
-    // 3. 给油/收油低通截止（更温润、低沉不发尖）
+    // 3. 给油/收油低通截止（叠加 4 种驾驶模式真实排气阀门开度 + 定速巡航自动收阀）
+    const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.4);
+    const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.38);
     const toneScale = Math.pow(2, cfg.tone * 0.55);
     const [cutMin, cutMax] = s.cutoff;
     const onCutoff = Math.min(
       11500,
-      (cutMin + (cutMax - cutMin) * Math.pow(rpmNorm, 0.92) * (0.42 + 0.68 * load)) *
-        toneScale *
-        (1 + attackBoost)
+      Math.max(
+        160,
+        (cutMin + (cutMax - cutMin) * Math.pow(rpmNorm, 0.92) * (0.42 + 0.68 * load)) *
+          toneScale *
+          valveCutoffScale *
+          (1 + attackBoost)
+      )
     );
-    this.onExhaust?.frequency.setTargetAtTime(onCutoff, now, 0.02);
-    this.onExhaust?.Q.setTargetAtTime(s.resonance, now, 0.04);
-    this.offExhaust?.frequency.setTargetAtTime(Math.max(150, onCutoff * 0.48), now, 0.03);
-    this.harshCutLP?.frequency.setTargetAtTime(Math.max(1800, 3800 * toneScale), now, 0.05);
+    this.onExhaust?.frequency.setTargetAtTime(onCutoff, now, 0.025);
+    this.onExhaust?.Q.setTargetAtTime(s.resonance * (1 - this.cruiseCalm * 0.25), now, 0.04);
+    this.offExhaust?.frequency.setTargetAtTime(Math.max(130, onCutoff * 0.48), now, 0.03);
+    this.harshCutLP?.frequency.setTargetAtTime(Math.max(1200, 3800 * toneScale * valveCutoffScale), now, 0.05);
 
     const mix = overrun ? 0.14 : Math.max(0.24, Math.min(1, 0.34 + load * 0.66));
     this.onGain?.gain.setTargetAtTime(Math.sin((Math.PI / 2) * mix), now, 0.03);
@@ -1137,17 +1182,21 @@ export class EngineAudio {
 
     const firingFreq = (rpm / 120) * p.cylinders;
     this.burbleOsc?.frequency.setTargetAtTime(Math.max(28, firingFreq * 0.5), now, 0.02);
-    this.burbleGain?.gain.setTargetAtTime(overrun ? 0.3 * (0.55 + cfg.intensity * 0.65) : 0.001, now, 0.04);
+    this.burbleGain?.gain.setTargetAtTime(
+      overrun && driveMode !== 'eco' ? 0.3 * modeSpec.vol * (0.55 + cfg.intensity * 0.65) : 0.001,
+      now,
+      0.04
+    );
 
     this.firingEQ?.frequency.setTargetAtTime(Math.max(38, Math.min(1400, firingFreq)), now, 0.02);
 
-    // 4. 车载低音炮次谐波通道（自动锁定 44~108Hz 座椅低音炮黄金区间）
+    // 4. 车载低音炮次谐波通道（随驾驶模式和巡航阀门联动）
     let subFreq = firingFreq;
     while (subFreq > 108) subFreq *= 0.5;
     while (subFreq < 44) subFreq *= 2;
     this.subOsc1?.frequency.setTargetAtTime(subFreq, now, 0.02);
     this.subOsc2?.frequency.setTargetAtTime(subFreq * 0.5 < 34 ? subFreq * 1.5 : subFreq * 0.5, now, 0.02);
-    const subWeight = (s.subBassWeight ?? 1.0) * cfg.subBass;
+    const subWeight = (s.subBassWeight ?? 1.0) * cfg.subBass * modeSpec.sub * (1 - this.cruiseCalm * 0.35);
     const subAmount =
       subWeight * (0.16 + 0.38 * load + 0.16 * (1 - rpmNorm * 0.4) + attackBoost * 0.35) * (overrun ? 0.62 : 1.0);
     this.subGain?.gain.setTargetAtTime(subAmount, now, 0.028);
@@ -1155,6 +1204,7 @@ export class EngineAudio {
     // 5. 引擎主动态音量
     const levelVal =
       s.gain *
+      valveLevelScale *
       (0.35 + 0.38 * rpmNorm + 0.4 * load) *
       (0.75 + 0.35 * cfg.intensity) *
       (1 + attackBoost * 0.55);

@@ -1,4 +1,4 @@
-export type DriveMode = 'comfort' | 'sport' | 'track';
+export type DriveMode = 'eco' | 'comfort' | 'sport' | 'track';
 
 export type TelemetrySourceType = 'demo' | 'gps' | 'obd';
 

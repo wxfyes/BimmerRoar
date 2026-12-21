@@ -470,8 +470,8 @@ body,
 .mode-pills {
   flex: 1;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
 }
 
 .mode-btn {
@@ -482,7 +482,13 @@ body,
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  padding: 12px 4px;
+  padding: 12px 2px;
+}
+
+.mode-btn.active.mode-eco {
+  background: rgba(0, 214, 143, 0.16);
+  border-color: #00d68f;
+  color: #46f0b4;
 }
 
 .mode-btn.active.mode-comfort {
@@ -492,9 +498,9 @@ body,
 }
 
 .mode-btn.active.mode-sport {
-  background: rgba(44, 90, 255, 0.2);
-  border-color: #4f78ff;
-  color: #8eaaff;
+  background: rgba(255, 145, 36, 0.2);
+  border-color: #ff9124;
+  color: #ffbc70;
 }
 
 .mode-btn.active.mode-track {
@@ -583,6 +589,71 @@ body,
 .pedal-btn.throttle.pressed {
   background: linear-gradient(135deg, rgba(0, 168, 255, 0.48), rgba(44, 90, 255, 0.52));
   transform: scale(0.97);
+}
+
+/* 演示模式定速试车台 */
+.bench-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(8, 12, 20, 0.72);
+  border: 1px solid var(--border);
+}
+
+.cruise-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bench-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.cruise-chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cruise-chip.active {
+  background: rgba(0, 168, 255, 0.22);
+  border-color: var(--m-cyan);
+  color: #70d6ff;
+}
+
+.cruise-chip.cancel {
+  background: rgba(255, 34, 68, 0.16);
+  border-color: rgba(255, 34, 68, 0.45);
+  color: #ff8ea0;
+}
+
+.bench-slider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.bench-slider span {
+  min-width: 96px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bench-slider input[type='range'] {
+  flex: 1;
+  accent-color: var(--m-cyan);
 }
 
 /* 车型声浪库 */

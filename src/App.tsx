@@ -50,7 +50,10 @@ function loadSavedState(): { carId: string; mode: DriveMode; settings: AudioSett
     const parsed = JSON.parse(raw);
     return {
       carId: typeof parsed.carId === 'string' ? parsed.carId : CAR_PRESETS[0].id,
-      mode: parsed.mode === 'comfort' || parsed.mode === 'sport' || parsed.mode === 'track' ? parsed.mode : 'sport',
+      mode:
+        parsed.mode === 'eco' || parsed.mode === 'comfort' || parsed.mode === 'sport' || parsed.mode === 'track'
+          ? parsed.mode
+          : 'sport',
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) }
     };
   } catch {
@@ -90,6 +93,8 @@ export const App: React.FC = () => {
   const [audioState, setAudioState] = useState<string>('idle');
   const [throttleDown, setThrottleDown] = useState(false);
   const [brakeDown, setBrakeDown] = useState(false);
+  const [cruiseSpeed, setCruiseSpeed] = useState<number | null>(null);
+  const [manualThrottle, setManualThrottle] = useState(0);
 
   // 0-100 加速计时
   const [bestZeroTo100, setBestZeroTo100] = useState<number | null>(null);
@@ -110,11 +115,13 @@ export const App: React.FC = () => {
 
   const settingsRef = useRef(settings);
   const runningRef = useRef(running);
+  const driveModeRef = useRef<DriveMode>(driveMode);
   const lastPopCountRef = useRef(0);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   settingsRef.current = settings;
   runningRef.current = running;
+  driveModeRef.current = driveMode;
 
   const showToast = useCallback((msg: string) => {
     setErrorToast(msg);
@@ -241,6 +248,8 @@ export const App: React.FC = () => {
     setRunning(false);
     setThrottleDown(false);
     setBrakeDown(false);
+    setCruiseSpeed(null);
+    setManualThrottle(0);
     setLiveZeroTo100(null);
     runStartPerfRef.current = null;
     armedForRunRef.current = true;
@@ -329,7 +338,8 @@ export const App: React.FC = () => {
         nextSnap.load,
         nextSnap.overrun,
         nextSnap.speedKmh,
-        dt
+        dt,
+        driveModeRef.current
       );
       if (bovFired) {
         gearboxRef.current.notifyBov();
@@ -338,14 +348,21 @@ export const App: React.FC = () => {
       if (nextSnap.speedKmh < 1.5) {
         armedForRunRef.current = true;
         runStartPerfRef.current = null;
-      } else if (armedForRunRef.current && runStartPerfRef.current === null && nextSnap.speedKmh >= 2.0) {
+        setLiveZeroTo100(null);
+      } else if (armedForRunRef.current && runStartPerfRef.current === null && nextSnap.speedKmh >= 2.0 && nextSnap.accelMs2 > 0.8) {
         runStartPerfRef.current = now;
-      } else if (runStartPerfRef.current !== null && nextSnap.speedKmh >= 100) {
+      } else if (runStartPerfRef.current !== null) {
         const elapsed = (now - runStartPerfRef.current) / 1000;
-        setBestZeroTo100((prev) => (prev === null || elapsed < prev ? elapsed : prev));
-        setLiveZeroTo100(elapsed);
-        armedForRunRef.current = false;
-        runStartPerfRef.current = null;
+        if (nextSnap.speedKmh >= 100) {
+          setBestZeroTo100((prev) => (prev === null || elapsed < prev ? elapsed : prev));
+          setLiveZeroTo100(elapsed);
+          armedForRunRef.current = false;
+          runStartPerfRef.current = null;
+        } else if (elapsed > 18 || nextSnap.accelMs2 < -0.5) {
+          // 超过 18 秒未破百或松油减速，自动取消本次计时避免界面一直读秒
+          runStartPerfRef.current = null;
+          setLiveZeroTo100(null);
+        }
       }
 
       if (!isNativeBg && nextSnap.popTrigger !== lastPopCountRef.current) {
@@ -493,6 +510,7 @@ export const App: React.FC = () => {
               <div className="mode-pills" role="group" aria-label="驾驶模式">
                 {(
                   [
+                    ['eco', '节能'],
                     ['comfort', '舒适'],
                     ['sport', '运动'],
                     ['track', '赛道']
@@ -519,63 +537,123 @@ export const App: React.FC = () => {
               </button>
             </div>
 
-            {/* 演示模式专属大踏板 */}
+            {/* 演示模式专属试车台：踏板 + 定速巡航 + 无级油门滑块 */}
             {sourceType === 'demo' && (
-              <div className="pedal-row">
-                <button
-                  type="button"
-                  className={`pedal-btn brake ${brakeDown ? 'pressed' : ''}`}
-                  onPointerDown={(e) => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    if (!running) void startEngine('demo', false);
-                    demoRef.current.setBrake(true);
-                    setBrakeDown(true);
-                  }}
-                  onPointerUp={() => {
-                    demoRef.current.setBrake(false);
-                    setBrakeDown(false);
-                  }}
-                  onPointerCancel={() => {
-                    demoRef.current.setBrake(false);
-                    setBrakeDown(false);
-                  }}
-                >
-                  <strong>刹车</strong>
-                  <small>BRAKE · S</small>
-                </button>
+              <>
+                <div className="pedal-row">
+                  <button
+                    type="button"
+                    className={`pedal-btn brake ${brakeDown ? 'pressed' : ''}`}
+                    onPointerDown={(e) => {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      if (!running) void startEngine('demo', false);
+                      demoRef.current.setBrake(true);
+                      setCruiseSpeed(null);
+                      setManualThrottle(0);
+                      setBrakeDown(true);
+                    }}
+                    onPointerUp={() => {
+                      demoRef.current.setBrake(false);
+                      setBrakeDown(false);
+                    }}
+                    onPointerCancel={() => {
+                      demoRef.current.setBrake(false);
+                      setBrakeDown(false);
+                    }}
+                  >
+                    <strong>刹车</strong>
+                    <small>BRAKE · S</small>
+                  </button>
 
-                <button
-                  type="button"
-                  className="pedal-btn auto-rev"
-                  onClick={() => void handlePreviewCar(preset)}
-                >
-                  <Flame size={18} />
-                  <strong>自动拉转</strong>
-                  <small>换挡+回火</small>
-                </button>
+                  <button
+                    type="button"
+                    className="pedal-btn auto-rev"
+                    onClick={() => {
+                      setCruiseSpeed(null);
+                      setManualThrottle(0);
+                      void handlePreviewCar(preset);
+                    }}
+                  >
+                    <Flame size={18} />
+                    <strong>自动拉转</strong>
+                    <small>换挡+回火</small>
+                  </button>
 
-                <button
-                  type="button"
-                  className={`pedal-btn throttle ${throttleDown ? 'pressed' : ''}`}
-                  onPointerDown={(e) => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    if (!running) void startEngine('demo', false);
-                    demoRef.current.setThrottle(true);
-                    setThrottleDown(true);
-                  }}
-                  onPointerUp={() => {
-                    demoRef.current.setThrottle(false);
-                    setThrottleDown(false);
-                  }}
-                  onPointerCancel={() => {
-                    demoRef.current.setThrottle(false);
-                    setThrottleDown(false);
-                  }}
-                >
-                  <strong>油门</strong>
-                  <small>GAS · W</small>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    className={`pedal-btn throttle ${throttleDown ? 'pressed' : ''}`}
+                    onPointerDown={(e) => {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      if (!running) void startEngine('demo', false);
+                      demoRef.current.setThrottle(true);
+                      setThrottleDown(true);
+                    }}
+                    onPointerUp={() => {
+                      demoRef.current.setThrottle(false);
+                      setThrottleDown(false);
+                    }}
+                    onPointerCancel={() => {
+                      demoRef.current.setThrottle(false);
+                      setThrottleDown(false);
+                    }}
+                  >
+                    <strong>油门</strong>
+                    <small>GAS · W</small>
+                  </button>
+                </div>
+
+                <div className="bench-panel">
+                  <div className="cruise-row">
+                    <span className="bench-label">定速巡航</span>
+                    {[60, 80, 120].map((kmh) => (
+                      <button
+                        key={kmh}
+                        type="button"
+                        className={`cruise-chip ${cruiseSpeed === kmh ? 'active' : ''}`}
+                        onClick={() => {
+                          if (!running) void startEngine('demo', false);
+                          const next = cruiseSpeed === kmh ? null : kmh;
+                          setCruiseSpeed(next);
+                          setManualThrottle(0);
+                          demoRef.current.setCruise(next);
+                        }}
+                      >
+                        {kmh} km/h
+                      </button>
+                    ))}
+                    {cruiseSpeed !== null && (
+                      <button
+                        type="button"
+                        className="cruise-chip cancel"
+                        onClick={() => {
+                          setCruiseSpeed(null);
+                          demoRef.current.setCruise(null);
+                        }}
+                      >
+                        解除
+                      </button>
+                    )}
+                  </div>
+
+                  <label className="bench-slider">
+                    <span>无级油门 ({Math.round(manualThrottle * 100)}%)</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={manualThrottle}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (v > 0 && !running) void startEngine('demo', false);
+                        setCruiseSpeed(null);
+                        setManualThrottle(v);
+                        demoRef.current.setManualThrottle(v);
+                      }}
+                    />
+                  </label>
+                </div>
+              </>
             )}
           </div>
         </section>

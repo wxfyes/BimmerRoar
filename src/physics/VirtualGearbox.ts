@@ -77,8 +77,13 @@ export class VirtualGearbox {
 
   private computeShiftThresholds(): [number, number] {
     const red = this.preset.redlineRpm;
+    if (this.mode === 'eco') {
+      const upRatio = 0.34 + 0.34 * (this.upEffort * this.upEffort);
+      const downRatio = 0.18 + 0.12 * this.downEffort;
+      return [red * downRatio, red * upRatio];
+    }
     if (this.mode === 'comfort') {
-      const upRatio = 0.45 + 0.46 * (this.upEffort * this.upEffort);
+      const upRatio = 0.45 + 0.44 * (this.upEffort * this.upEffort);
       const downRatio = 0.22 + 0.2 * this.downEffort;
       return [red * downRatio, red * upRatio];
     }
@@ -87,8 +92,8 @@ export class VirtualGearbox {
       const downRatio = 0.45 + 0.15 * this.downEffort;
       return [red * downRatio, red * upRatio];
     }
-    const upRatio = 0.5 + 0.45 * Math.pow(this.push, 0.6);
-    const downRatio = 0.25 + 0.35 * this.downEffort;
+    const upRatio = 0.52 + 0.43 * Math.pow(this.push, 0.6);
+    const downRatio = 0.26 + 0.34 * this.downEffort;
     return [red * downRatio, red * upRatio];
   }
 
@@ -133,7 +138,8 @@ export class VirtualGearbox {
 
     // 纯电科幻起飞 / 汉斯·季默模式（无换挡直驱电机万转连续拉升）
     if (p.kind === 'ev-jet') {
-      const modeMult = this.mode === 'track' ? 1.18 : this.mode === 'sport' ? 1.0 : 0.82;
+      const modeMult =
+        this.mode === 'eco' ? 0.62 : this.mode === 'comfort' ? 0.85 : this.mode === 'sport' ? 1.05 : 1.25;
       const speedNorm = clamp(speedKmh / 155, 0, 1);
       const targetRpm = clamp(
         p.idleRpm + (p.redlineRpm - p.idleRpm) * clamp(speedNorm * 0.85 + this.load * 0.25 * modeMult, 0, 1),
@@ -186,8 +192,9 @@ export class VirtualGearbox {
         this.shifting = 'up';
         this.cutTimer = p.shiftTime;
         this.shiftCooldown = Math.max(0.65, p.shiftTime * 4);
-        if (this.load > 0.45 && p.sound.pops > 0.25) {
-          this.schedulePopBurst(1, 0.88 + this.load * 0.35);
+        if (this.mode !== 'eco' && this.load > 0.45 && p.sound.pops > 0.25) {
+          const popMul = this.mode === 'comfort' ? 0.55 : this.mode === 'track' ? 1.25 : 1.0;
+          this.schedulePopBurst(1, (0.85 + this.load * 0.35) * popMul);
         }
       } else if (this.gear > 0) {
         const nextLowRpm = this.wheelRpmToEngineRpm(speedMs, this.gear - 1);
@@ -196,17 +203,22 @@ export class VirtualGearbox {
             ? p.redlineRpm * 0.45
             : this.mode === 'sport'
               ? p.redlineRpm * 0.38
-              : p.redlineRpm * 0.28;
+              : this.mode === 'eco'
+                ? p.redlineRpm * 0.22
+                : p.redlineRpm * 0.28;
         const shouldDownshift =
           (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm);
         if (shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
           this.gear--;
           this.shifting = 'down';
-          this.blipTimer = 0.14;
+          this.blipTimer = this.mode === 'eco' ? 0 : 0.14;
           this.holdUpTimer = 2.0;
           this.shiftCooldown = 0.65;
-          if (p.sound.pops > 0.4 && this.mode !== 'comfort') {
-            this.schedulePopBurst(1 + (Math.random() < 0.45 ? 1 : 0), 0.78);
+          if (p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
+            this.schedulePopBurst(
+              this.mode === 'track' ? 2 : 1 + (Math.random() < 0.45 ? 1 : 0),
+              this.mode === 'track' ? 1.05 : 0.78
+            );
           }
         }
       }
@@ -255,14 +267,15 @@ export class VirtualGearbox {
       this.coastTimer = 0;
     } else if (effectiveOverrun && this.rpm > p.idleRpm * 1.45) {
       this.coastTimer += dt;
-      if (this.liftOffArmed && (accel <= -0.6 || this.coastTimer > 0.24)) {
+      if (this.mode !== 'eco' && this.liftOffArmed && (accel <= -0.6 || this.coastTimer > 0.24)) {
         this.liftOffArmed = false;
         this.driveArmedTimer = 0;
+        const modePopFactor = this.mode === 'comfort' ? 0.38 : this.mode === 'track' ? 1.45 : 1.0;
         const burstCount = Math.max(
           1,
-          Math.round((2 + settings.intensity * 3.5) * p.sound.pops * (this.mode === 'comfort' ? 0.5 : 1))
+          Math.round((2 + settings.intensity * 3.5) * p.sound.pops * modePopFactor)
         );
-        this.schedulePopBurst(burstCount, 0.82 + settings.intensity * 0.35);
+        this.schedulePopBurst(burstCount, (0.78 + settings.intensity * 0.35) * Math.min(1.25, modePopFactor + 0.15));
       }
     } else {
       this.driveArmedTimer = Math.max(0, this.driveArmedTimer - dt * 0.5);
