@@ -1,0 +1,793 @@
+:root {
+  color-scheme: dark;
+  --bg: #07090d;
+  --surface: #101520;
+  --surface-2: #161d2c;
+  --border: rgba(255, 255, 255, 0.08);
+  --text: #f3f6fc;
+  --muted: #8b97ad;
+  --m-cyan: #00a8ff;
+  --m-blue: #2c5aff;
+  --m-red: #ff2244;
+  --accent: #00a8ff;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: radial-gradient(circle at 50% -10%, #131c2e 0%, var(--bg) 55%);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  overscroll-behavior: none;
+}
+
+.app-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+    max(20px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.brand-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 20px;
+  letter-spacing: 0.4px;
+}
+
+.brand-m {
+  font-weight: 900;
+  font-style: italic;
+  background: linear-gradient(90deg, var(--m-cyan), var(--m-blue), var(--m-red));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.brand-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.top-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.icon-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.icon-btn:active {
+  transform: scale(0.95);
+}
+
+.status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(16, 21, 32, 0.85);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.engine-pill {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.engine-pill.ok {
+  background: rgba(0, 168, 255, 0.14);
+  color: #4dc8ff;
+}
+
+.engine-pill.fallback {
+  background: rgba(255, 176, 32, 0.16);
+  color: #ffc857;
+}
+
+.toast-banner {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(255, 34, 68, 0.16);
+  border: 1px solid rgba(255, 34, 68, 0.45);
+  color: #ff99a8;
+  font-size: 13px;
+}
+
+.cockpit-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+}
+
+@media (min-width: 860px) {
+  .cockpit-grid {
+    grid-template-columns: 1.05fr 0.95fr;
+    align-items: start;
+  }
+}
+
+.cockpit-primary {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* BMW M 风格仪表盘 */
+.cluster-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  background: linear-gradient(180deg, #111726 0%, #090c14 100%);
+  border: 1px solid var(--border);
+  padding: 14px 16px 12px;
+  transition: box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.cluster-card.is-redline {
+  border-color: rgba(255, 34, 68, 0.75);
+  box-shadow: 0 0 28px rgba(255, 34, 68, 0.35) inset;
+}
+
+.cluster-card.is-pop {
+  border-color: rgba(255, 145, 36, 0.85);
+  box-shadow: 0 0 32px rgba(255, 120, 28, 0.35) inset;
+}
+
+.cluster-glow {
+  position: absolute;
+  inset: -40% 10% auto 10%;
+  height: 150px;
+  background: radial-gradient(circle, var(--accent) 0%, transparent 70%);
+  opacity: 0.14;
+  pointer-events: none;
+}
+
+.cluster-top-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: relative;
+  z-index: 1;
+}
+
+.m-stripes {
+  display: inline-flex;
+  gap: 3px;
+  transform: skewX(-16deg);
+}
+
+.m-stripes span {
+  width: 5px;
+  height: 14px;
+  border-radius: 1px;
+}
+
+.m-stripes .s1 {
+  background: var(--m-cyan);
+}
+.m-stripes .s2 {
+  background: var(--m-blue);
+}
+.m-stripes .s3 {
+  background: var(--m-red);
+}
+
+.cluster-car-name {
+  font-size: 14px;
+  font-weight: 700;
+  flex: 1;
+}
+
+.cluster-status-dot {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+}
+
+.cluster-status-dot.on {
+  background: rgba(0, 214, 143, 0.16);
+  color: #2ce8a2;
+}
+
+.gauge-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 340px;
+  margin: 0 auto;
+}
+
+.gauge-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.gauge-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 14;
+  stroke-linecap: round;
+}
+
+.gauge-redzone {
+  fill: none;
+  stroke: rgba(255, 34, 68, 0.28);
+  stroke-width: 14;
+  stroke-linecap: round;
+}
+
+.gauge-fill {
+  fill: none;
+  stroke-width: 14;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 8px rgba(0, 168, 255, 0.45));
+}
+
+.gauge-tick {
+  stroke: rgba(255, 255, 255, 0.25);
+  stroke-width: 2;
+}
+
+.gauge-tick.red {
+  stroke: var(--m-red);
+}
+
+.gauge-tick-label {
+  fill: #8d9ab0;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.gauge-tick-label.red {
+  fill: #ff556d;
+}
+
+.gauge-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-top: 20px;
+  pointer-events: none;
+}
+
+.gear-badge {
+  font-size: 15px;
+  font-weight: 800;
+  padding: 2px 12px;
+  border-radius: 8px;
+  background: rgba(0, 168, 255, 0.16);
+  color: #66d1ff;
+  border: 1px solid rgba(0, 168, 255, 0.35);
+  margin-bottom: 4px;
+}
+
+.gear-badge.shift-up {
+  background: rgba(255, 145, 36, 0.24);
+  color: #ffb866;
+  border-color: rgba(255, 145, 36, 0.65);
+}
+
+.gear-badge.shift-down {
+  background: rgba(255, 34, 68, 0.24);
+  color: #ff7a8f;
+  border-color: rgba(255, 34, 68, 0.65);
+}
+
+.speed-num {
+  font-size: 56px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -1px;
+}
+
+.speed-unit {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.rpm-readout {
+  margin-top: 8px;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rpm-readout span {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.rpm-readout small {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cluster-telemetry-bar {
+  display: grid;
+  grid-template-columns: 1.2fr 0.9fr 0.9fr;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.tele-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tele-cell.center {
+  align-items: center;
+}
+
+.tele-cell.right {
+  align-items: flex-end;
+}
+
+.tele-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tele-value {
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.load-bar-track {
+  height: 8px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.load-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--m-cyan), var(--m-blue), var(--m-red));
+  transition: width 0.05s linear;
+}
+
+.shift-hint-row {
+  margin-top: 8px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* 控制面板 */
+.control-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.segmented-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #0a0d14;
+}
+
+.seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 9px 6px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.seg-btn.active {
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+}
+
+.ignition-row {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.mode-pills {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.mode-btn {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #0b0f18;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 12px 4px;
+}
+
+.mode-btn.active.mode-comfort {
+  background: rgba(0, 168, 255, 0.16);
+  border-color: var(--m-cyan);
+  color: #66d1ff;
+}
+
+.mode-btn.active.mode-sport {
+  background: rgba(44, 90, 255, 0.2);
+  border-color: #4f78ff;
+  color: #8eaaff;
+}
+
+.mode-btn.active.mode-track {
+  background: rgba(255, 34, 68, 0.2);
+  border-color: var(--m-red);
+  color: #ff7a8f;
+}
+
+.ignition-btn {
+  min-width: 136px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 34, 68, 0.65);
+  background: linear-gradient(135deg, #d91c3c 0%, #990f28 100%);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(217, 28, 60, 0.35);
+}
+
+.ignition-btn.running {
+  background: linear-gradient(135deg, #1d2638 0%, #121826 100%);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: none;
+}
+
+.ignition-btn:active {
+  transform: scale(0.97);
+}
+
+.pedal-row {
+  display: grid;
+  grid-template-columns: 1fr 0.85fr 1.25fr;
+  gap: 8px;
+}
+
+.pedal-btn {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  padding: 14px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  touch-action: none;
+  color: var(--text);
+}
+
+.pedal-btn strong {
+  font-size: 15px;
+}
+
+.pedal-btn small {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.pedal-btn.brake {
+  background: rgba(255, 34, 68, 0.12);
+  border-color: rgba(255, 34, 68, 0.35);
+}
+
+.pedal-btn.brake.pressed {
+  background: rgba(255, 34, 68, 0.35);
+  transform: scale(0.97);
+}
+
+.pedal-btn.auto-rev {
+  background: rgba(255, 145, 36, 0.12);
+  border-color: rgba(255, 145, 36, 0.35);
+  color: #ffc278;
+}
+
+.pedal-btn.throttle {
+  background: linear-gradient(135deg, rgba(0, 168, 255, 0.22), rgba(44, 90, 255, 0.26));
+  border-color: rgba(0, 168, 255, 0.5);
+}
+
+.pedal-btn.throttle.pressed {
+  background: linear-gradient(135deg, rgba(0, 168, 255, 0.48), rgba(44, 90, 255, 0.52));
+  transform: scale(0.97);
+}
+
+/* 车型声浪库 */
+.garage-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.section-head span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.car-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 9px;
+}
+
+.car-card {
+  border-radius: 15px;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.car-card.selected {
+  border-color: var(--car-accent);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.04), var(--surface));
+  box-shadow: 0 0 0 1px var(--car-accent) inset;
+}
+
+.car-card:active {
+  transform: scale(0.98);
+}
+
+.car-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.car-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--car-accent);
+  background: rgba(255, 255, 255, 0.06);
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.car-name {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.car-sub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* 设置抽屉 */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  z-index: 50;
+}
+
+@media (min-width: 680px) {
+  .modal-backdrop {
+    align-items: center;
+  }
+}
+
+.modal-sheet {
+  width: 100%;
+  max-width: 520px;
+  max-height: 86vh;
+  overflow-y: auto;
+  border-radius: 22px 22px 0 0;
+  background: #121826;
+  border: 1px solid var(--border);
+  padding: 16px 18px max(24px, env(safe-area-inset-bottom));
+}
+
+@media (min-width: 680px) {
+  .modal-sheet {
+    border-radius: 22px;
+  }
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.modal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-title h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.slider-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.field-row {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+}
+
+.field-row strong {
+  color: var(--text);
+}
+
+.slider-field input[type='range'] {
+  width: 100%;
+  accent-color: var(--m-cyan);
+}
+
+.toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.toggle-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.toggle-item strong {
+  display: block;
+  font-size: 13px;
+}
+
+.toggle-item small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.toggle-item input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--m-cyan);
+}

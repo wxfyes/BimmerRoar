@@ -1,0 +1,731 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Bluetooth,
+  Flame,
+  Gauge,
+  Maximize2,
+  Minimize2,
+  Navigation,
+  Play,
+  Power,
+  Settings,
+  Volume2,
+  X
+} from 'lucide-react';
+import { EngineAudio } from './audio/EngineAudio';
+import { MClusterGauge } from './components/MClusterGauge';
+import { VirtualGearbox } from './physics/VirtualGearbox';
+import { CAR_PRESETS } from './presets/cars';
+import { BleObdTelemetry } from './telemetry/BleObdTelemetry';
+import { DemoTelemetry } from './telemetry/DemoTelemetry';
+import { GpsMotionTelemetry } from './telemetry/GpsMotionTelemetry';
+import type {
+  AudioSettings,
+  CarPreset,
+  DriveMode,
+  GearboxSnapshot,
+  TelemetryProvider,
+  TelemetrySourceType
+} from './types/engine';
+
+const STORAGE_KEY = 'bimmer-roar-state-v1';
+
+const DEFAULT_SETTINGS: AudioSettings = {
+  volume: 0.82,
+  intensity: 0.7,
+  tone: 0,
+  popsEnabled: true,
+  speedBoost: true,
+  idleMute: false,
+  motionFusion: true,
+  speedCalib: 0
+};
+
+function loadSavedState(): { carId: string; mode: DriveMode; settings: AudioSettings } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { carId: CAR_PRESETS[0].id, mode: 'sport', settings: DEFAULT_SETTINGS };
+    const parsed = JSON.parse(raw);
+    return {
+      carId: typeof parsed.carId === 'string' ? parsed.carId : CAR_PRESETS[0].id,
+      mode: parsed.mode === 'comfort' || parsed.mode === 'sport' || parsed.mode === 'track' ? parsed.mode : 'sport',
+      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) }
+    };
+  } catch {
+    return { carId: CAR_PRESETS[0].id, mode: 'sport', settings: DEFAULT_SETTINGS };
+  }
+}
+
+const INITIAL_SNAP: GearboxSnapshot = {
+  rpm: 800,
+  gear: 1,
+  speedKmh: 0,
+  accelMs2: 0,
+  load: 0,
+  overrun: false,
+  shifting: 'none',
+  revLimiter: false,
+  popTrigger: 0,
+  bovTrigger: 0,
+  shiftRange: [2200, 5600]
+};
+
+export const App: React.FC = () => {
+  const saved = useRef(loadSavedState()).current;
+
+  const [carId, setCarId] = useState<string>(saved.carId);
+  const [driveMode, setDriveMode] = useState<DriveMode>(saved.mode);
+  const [sourceType, setSourceType] = useState<TelemetrySourceType>('demo');
+  const [settings, setSettings] = useState<AudioSettings>(saved.settings);
+  const [running, setRunning] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [statusText, setStatusText] = useState('演示模式就绪（点击点火开关体验）');
+  const [errorToast, setErrorToast] = useState<string | null>(null);
+  const [popFlash, setPopFlash] = useState(false);
+  const [workletActive, setWorkletActive] = useState<boolean | null>(null);
+  const [throttleDown, setThrottleDown] = useState(false);
+  const [brakeDown, setBrakeDown] = useState(false);
+
+  // 0-100 加速计时
+  const [bestZeroTo100, setBestZeroTo100] = useState<number | null>(null);
+  const [liveZeroTo100, setLiveZeroTo100] = useState<number | null>(null);
+  const runStartPerfRef = useRef<number | null>(null);
+  const armedForRunRef = useRef(true);
+
+  const [snap, setSnap] = useState<GearboxSnapshot>(INITIAL_SNAP);
+
+  const preset: CarPreset = CAR_PRESETS.find((c) => c.id === carId) || CAR_PRESETS[0];
+
+  const audioRef = useRef<EngineAudio | null>(null);
+  const gearboxRef = useRef<VirtualGearbox | null>(null);
+  const demoRef = useRef<DemoTelemetry>(new DemoTelemetry());
+  const gpsRef = useRef<GpsMotionTelemetry>(new GpsMotionTelemetry());
+  const obdRef = useRef<BleObdTelemetry>(new BleObdTelemetry());
+  const activeProviderRef = useRef<TelemetryProvider>(demoRef.current);
+
+  const settingsRef = useRef(settings);
+  const runningRef = useRef(running);
+  const lastPopCountRef = useRef(0);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+
+  settingsRef.current = settings;
+  runningRef.current = running;
+
+  const showToast = useCallback((msg: string) => {
+    setErrorToast(msg);
+    window.setTimeout(() => {
+      setErrorToast((cur) => (cur === msg ? null : cur));
+    }, 3600);
+  }, []);
+
+  // 初始化引擎实例
+  useEffect(() => {
+    const audio = new EngineAudio(preset, settings);
+    const gearbox = new VirtualGearbox(preset);
+    gearbox.setMode(driveMode);
+    audioRef.current = audio;
+    gearboxRef.current = gearbox;
+
+    return () => {
+      audio.dispose();
+      gpsRef.current.stop();
+      obdRef.current.stop();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 持久化配置
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ carId, mode: driveMode, settings }));
+    } catch {
+      // 忽略隐私模式存储错误
+    }
+  }, [carId, driveMode, settings]);
+
+  // 同步车型、模式、设置到引擎
+  useEffect(() => {
+    audioRef.current?.setPreset(preset);
+    gearboxRef.current?.setPreset(preset);
+  }, [preset]);
+
+  useEffect(() => {
+    gearboxRef.current?.setMode(driveMode);
+  }, [driveMode]);
+
+  useEffect(() => {
+    audioRef.current?.setSettings(settings);
+    gpsRef.current.setMotionFusion(settings.motionFusion);
+  }, [settings]);
+
+  // 前台恢复 AudioContext（针对 iOS Safari / 切换 App 后自动保活）
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void audioRef.current?.resumeIfNeeded();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  // 屏幕防休眠 WakeLock
+  const acquireWakeLock = useCallback(async () => {
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      };
+      if (nav.wakeLock) {
+        wakeLockRef.current = await nav.wakeLock.request('screen');
+      }
+    } catch {
+      // 忽略不支持或权限受限
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(() => {
+    void wakeLockRef.current?.release();
+    wakeLockRef.current = null;
+  }, []);
+
+  // 启动/停止总开关
+  const startEngine = useCallback(
+    async (targetSource: TelemetrySourceType = sourceType, withIgnition = true) => {
+      const audio = audioRef.current;
+      const gearbox = gearboxRef.current;
+      if (!audio || !gearbox) return;
+
+      // 切换数据源
+      if (activeProviderRef.current.type !== targetSource) {
+        activeProviderRef.current.stop();
+      }
+
+      const provider: TelemetryProvider =
+        targetSource === 'gps' ? gpsRef.current : targetSource === 'obd' ? obdRef.current : demoRef.current;
+
+      try {
+        await audio.start(withIgnition);
+        setWorkletActive(audio.isWorkletActive());
+        await provider.start();
+        activeProviderRef.current = provider;
+        gearbox.reset();
+        setRunning(true);
+        setStatusText(provider.getStatus());
+        void acquireWakeLock();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '启动失败';
+        showToast(msg);
+        // 若 GPS 或 OBD 启动失败，自动回退演示模式避免无声
+        if (targetSource !== 'demo') {
+          activeProviderRef.current = demoRef.current;
+          setSourceType('demo');
+          setStatusText('已回退演示模式 · ' + msg);
+          setRunning(true);
+        }
+      }
+    },
+    [acquireWakeLock, showToast, sourceType]
+  );
+
+  const stopEngine = useCallback(() => {
+    audioRef.current?.stop();
+    activeProviderRef.current.stop();
+    demoRef.current.reset();
+    gearboxRef.current?.reset();
+    setRunning(false);
+    setThrottleDown(false);
+    setBrakeDown(false);
+    setLiveZeroTo100(null);
+    runStartPerfRef.current = null;
+    armedForRunRef.current = true;
+    setStatusText('引擎已熄火');
+    releaseWakeLock();
+  }, [releaseWakeLock]);
+
+  const handleSourceSwitch = useCallback(
+    async (next: TelemetrySourceType) => {
+      setSourceType(next);
+      if (runningRef.current) {
+        await startEngine(next, false);
+      } else {
+        setStatusText(
+          next === 'gps'
+            ? 'GPS 驾驶模式（点火后将自动请求定位）'
+            : next === 'obd'
+              ? '蓝牙 OBD-II 模式（适配宝马 i3 零延迟电门）'
+              : '演示模式就绪（点火后按住油门体验）'
+        );
+      }
+    },
+    [startEngine]
+  );
+
+  // 一键 4.2 秒拉转回火试听
+  const handlePreviewCar = useCallback(
+    async (car: CarPreset) => {
+      setCarId(car.id);
+      setSourceType('demo');
+      if (!runningRef.current) {
+        await startEngine('demo', false);
+      } else if (activeProviderRef.current.type !== 'demo') {
+        await startEngine('demo', false);
+      }
+      demoRef.current.triggerAutoPreview();
+    },
+    [startEngine]
+  );
+
+  // 键盘油门/刹车支持（桌面测试极其方便）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!runningRef.current || sourceType !== 'demo') return;
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+        demoRef.current.setThrottle(true);
+        setThrottleDown(true);
+      } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+        demoRef.current.setBrake(true);
+        setBrakeDown(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+        demoRef.current.setThrottle(false);
+        setThrottleDown(false);
+      } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
+        demoRef.current.setBrake(false);
+        setBrakeDown(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [sourceType]);
+
+  // 50Hz 核心引擎主循环 + 30Hz UI 节流刷新
+  useEffect(() => {
+    let lastTick = performance.now();
+    let lastUiRender = 0;
+
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.08, Math.max(0.005, (now - lastTick) / 1000));
+      lastTick = now;
+
+      if (!runningRef.current || !audioRef.current || !gearboxRef.current) return;
+
+      const sample = activeProviderRef.current.sample(dt);
+      const nextSnap = gearboxRef.current.step(sample, settingsRef.current, dt, (strength) => {
+        audioRef.current?.triggerPop(strength);
+      });
+
+      const { bovFired } = audioRef.current.update(
+        nextSnap.rpm,
+        nextSnap.load,
+        nextSnap.overrun,
+        nextSnap.speedKmh,
+        dt
+      );
+      if (bovFired) {
+        gearboxRef.current.notifyBov();
+      }
+
+      // 0-100 km/h 自动加速测速
+      if (nextSnap.speedKmh < 1.5) {
+        armedForRunRef.current = true;
+        runStartPerfRef.current = null;
+      } else if (armedForRunRef.current && runStartPerfRef.current === null && nextSnap.speedKmh >= 2.0) {
+        runStartPerfRef.current = now;
+      } else if (runStartPerfRef.current !== null && nextSnap.speedKmh >= 100) {
+        const elapsed = (now - runStartPerfRef.current) / 1000;
+        setBestZeroTo100((prev) => (prev === null || elapsed < prev ? elapsed : prev));
+        setLiveZeroTo100(elapsed);
+        armedForRunRef.current = false;
+        runStartPerfRef.current = null;
+      }
+
+      // 回火视觉闪光
+      if (nextSnap.popTrigger !== lastPopCountRef.current) {
+        lastPopCountRef.current = nextSnap.popTrigger;
+        setPopFlash(true);
+        window.setTimeout(() => setPopFlash(false), 140);
+      }
+
+      // 30Hz 节流刷新 React UI
+      if (now - lastUiRender >= 33) {
+        lastUiRender = now;
+        setSnap(nextSnap);
+        setStatusText(activeProviderRef.current.getStatus());
+        if (runStartPerfRef.current !== null) {
+          setLiveZeroTo100((now - runStartPerfRef.current) / 1000);
+        }
+      }
+    }, 20);
+
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        setIsFullscreen(true);
+      } else {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      }
+    } catch {
+      showToast('当前设备浏览器不支持全屏切换');
+    }
+  }, [showToast]);
+
+  return (
+    <div className="app-shell">
+      {/* 顶部栏 */}
+      <header className="top-bar">
+        <div className="brand-block">
+          <div className="brand-title">
+            <span className="brand-m">///</span>
+            <strong>BimmerRoar</strong>
+          </div>
+          <span className="brand-sub">宝马 i3 物理建模声浪</span>
+        </div>
+
+        <div className="top-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="声浪与传感器设置"
+          >
+            <Settings size={19} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={toggleFullscreen}
+            aria-label="全屏"
+          >
+            {isFullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}
+          </button>
+        </div>
+      </header>
+
+      {/* 状态条 */}
+      <div className="status-strip">
+        <span className="status-text">{statusText}</span>
+        {workletActive !== null && (
+          <span className={`engine-pill ${workletActive ? 'ok' : 'fallback'}`}>
+            {workletActive ? 'AudioWorklet 物理内核' : '谐波兼容内核'}
+          </span>
+        )}
+      </div>
+
+      {errorToast && <div className="toast-banner">{errorToast}</div>}
+
+      {/* 主驾驶舱区域 */}
+      <main className="cockpit-grid">
+        <section className="cockpit-primary">
+          <MClusterGauge
+            preset={preset}
+            snap={snap}
+            running={running}
+            popFlash={popFlash}
+            bestZeroTo100={bestZeroTo100}
+            liveZeroTo100={liveZeroTo100}
+          />
+
+          {/* 核心控制栏：数据源 + 驾驶模式 + 点火键 */}
+          <div className="control-panel">
+            <div className="segmented-row" role="group" aria-label="速度来源">
+              <button
+                type="button"
+                className={`seg-btn ${sourceType === 'demo' ? 'active' : ''}`}
+                onClick={() => void handleSourceSwitch('demo')}
+              >
+                <Gauge size={15} /> 演示试听
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${sourceType === 'gps' ? 'active' : ''}`}
+                onClick={() => void handleSourceSwitch('gps')}
+              >
+                <Navigation size={15} /> GPS 驾驶
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${sourceType === 'obd' ? 'active' : ''}`}
+                onClick={() => void handleSourceSwitch('obd')}
+              >
+                <Bluetooth size={15} /> 蓝牙 OBD
+              </button>
+            </div>
+
+            <div className="ignition-row">
+              <div className="mode-pills" role="group" aria-label="驾驶模式">
+                {(
+                  [
+                    ['comfort', '舒适'],
+                    ['sport', '运动'],
+                    ['track', '赛道']
+                  ] as const
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`mode-btn ${driveMode === m ? `active mode-${m}` : ''}`}
+                    onClick={() => setDriveMode(m)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                className={`ignition-btn ${running ? 'running' : ''}`}
+                onClick={() => (running ? stopEngine() : void startEngine(sourceType, true))}
+              >
+                <Power size={20} />
+                <span>{running ? '熄火 STOP' : '点火 START'}</span>
+              </button>
+            </div>
+
+            {/* 演示模式专属大踏板 */}
+            {sourceType === 'demo' && (
+              <div className="pedal-row">
+                <button
+                  type="button"
+                  className={`pedal-btn brake ${brakeDown ? 'pressed' : ''}`}
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    if (!running) void startEngine('demo', false);
+                    demoRef.current.setBrake(true);
+                    setBrakeDown(true);
+                  }}
+                  onPointerUp={() => {
+                    demoRef.current.setBrake(false);
+                    setBrakeDown(false);
+                  }}
+                  onPointerCancel={() => {
+                    demoRef.current.setBrake(false);
+                    setBrakeDown(false);
+                  }}
+                >
+                  <strong>刹车</strong>
+                  <small>BRAKE · S</small>
+                </button>
+
+                <button
+                  type="button"
+                  className="pedal-btn auto-rev"
+                  onClick={() => void handlePreviewCar(preset)}
+                >
+                  <Flame size={18} />
+                  <strong>自动拉转</strong>
+                  <small>换挡+回火</small>
+                </button>
+
+                <button
+                  type="button"
+                  className={`pedal-btn throttle ${throttleDown ? 'pressed' : ''}`}
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    if (!running) void startEngine('demo', false);
+                    demoRef.current.setThrottle(true);
+                    setThrottleDown(true);
+                  }}
+                  onPointerUp={() => {
+                    demoRef.current.setThrottle(false);
+                    setThrottleDown(false);
+                  }}
+                  onPointerCancel={() => {
+                    demoRef.current.setThrottle(false);
+                    setThrottleDown(false);
+                  }}
+                >
+                  <strong>油门</strong>
+                  <small>GAS · W</small>
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 车型声浪库 */}
+        <section className="garage-section">
+          <div className="section-head">
+            <h2>性能声浪库</h2>
+            <span>{CAR_PRESETS.length} 款物理建模引擎</span>
+          </div>
+          <div className="car-grid">
+            {CAR_PRESETS.map((car) => {
+              const selected = car.id === carId;
+              return (
+                <div
+                  key={car.id}
+                  className={`car-card ${selected ? 'selected' : ''}`}
+                  style={{ '--car-accent': car.accent } as React.CSSProperties}
+                  onClick={() => setCarId(car.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') setCarId(car.id);
+                  }}
+                >
+                  <div className="car-card-top">
+                    <span className="car-badge">{car.badge}</span>
+                    <button
+                      type="button"
+                      className="preview-chip"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePreviewCar(car);
+                      }}
+                    >
+                      <Play size={11} /> 试听
+                    </button>
+                  </div>
+                  <div className="car-name">{car.name}</div>
+                  <div className="car-sub">{car.subtitle}</div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </main>
+
+      {/* 调音与传感器设置弹窗 */}
+      {settingsOpen && (
+        <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">
+                <Volume2 size={18} />
+                <h3>声浪调校 & 宝马 i3 适配设置</h3>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setSettingsOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <label className="slider-field">
+                <div className="field-row">
+                  <span>主音量</span>
+                  <strong>{Math.round(settings.volume * 100)}%</strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={settings.volume}
+                  onChange={(e) => setSettings((s) => ({ ...s, volume: Number(e.target.value) }))}
+                />
+              </label>
+
+              <label className="slider-field">
+                <div className="field-row">
+                  <span>声浪激烈程度（油门敏锐度 & 回火密度）</span>
+                  <strong>{Math.round(settings.intensity * 100)}%</strong>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={settings.intensity}
+                  onChange={(e) => setSettings((s) => ({ ...s, intensity: Number(e.target.value) }))}
+                />
+              </label>
+
+              <label className="slider-field">
+                <div className="field-row">
+                  <span>音色风格（低沉浑厚 ↔ 高亢明亮）</span>
+                  <strong>{settings.tone > 0 ? `+${settings.tone.toFixed(1)}` : settings.tone.toFixed(1)}</strong>
+                </div>
+                <input
+                  type="range"
+                  min={-1}
+                  max={1}
+                  step={0.1}
+                  value={settings.tone}
+                  onChange={(e) => setSettings((s) => ({ ...s, tone: Number(e.target.value) }))}
+                />
+              </label>
+
+              <label className="slider-field">
+                <div className="field-row">
+                  <span>GPS 车速微调校准</span>
+                  <strong>{Math.round(settings.speedCalib * 100)}%</strong>
+                </div>
+                <input
+                  type="range"
+                  min={-0.1}
+                  max={0.1}
+                  step={0.01}
+                  value={settings.speedCalib}
+                  onChange={(e) => setSettings((s) => ({ ...s, speedCalib: Number(e.target.value) }))}
+                />
+              </label>
+
+              <div className="toggle-list">
+                <label className="toggle-item">
+                  <div>
+                    <strong>收油回火放炮（Pops & Bangs）</strong>
+                    <small>高转升挡与急收油时触发排气管爆裂回火</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.popsEnabled}
+                    onChange={(e) => setSettings((s) => ({ ...s, popsEnabled: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="toggle-item">
+                  <div>
+                    <strong>随车速自动加音量</strong>
+                    <small>30 km/h 以上随车速最高补偿 +5 dB 对抗胎噪</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.speedBoost}
+                    onChange={(e) => setSettings((s) => ({ ...s, speedBoost: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="toggle-item">
+                  <div>
+                    <strong>手机加速度计惯导融合（推荐）</strong>
+                    <small>结合手机 60Hz 加速度传感器缩短 GPS 起步延迟</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.motionFusion}
+                    onChange={(e) => setSettings((s) => ({ ...s, motionFusion: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="toggle-item">
+                  <div>
+                    <strong>等红灯怠速静音</strong>
+                    <small>驻车静止 2 秒后渐隐静音，轻点起步秒恢复</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.idleMute}
+                    onChange={(e) => setSettings((s) => ({ ...s, idleMute: e.target.checked }))}
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

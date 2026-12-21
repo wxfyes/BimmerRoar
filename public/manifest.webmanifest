@@ -1,0 +1,18 @@
+{
+  "name": "BimmerRoar · 电车物理声浪驾驶舱",
+  "short_name": "BimmerRoar",
+  "description": "专为宝马 i3 及纯电车打造的物理建模引擎声浪模拟驾驶舱，支持 Web PWA、iOS 与 Android 双端。",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#07090d",
+  "theme_color": "#07090d",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

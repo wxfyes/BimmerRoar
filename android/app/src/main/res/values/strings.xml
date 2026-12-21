@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BimmerRoar</string>
+    <string name="title_activity_main">BimmerRoar</string>
+    <string name="package_name">com.bimmer.roar</string>
+    <string name="custom_url_scheme">com.bimmer.roar</string>
+</resources>
