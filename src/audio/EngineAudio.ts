@@ -153,8 +153,37 @@ function buildPeriodicWave(ctx: AudioContext, preset: CarPreset): PeriodicWave {
   return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
 }
 
+/** 生成极短静音 WAV Data URL，用于唤醒 iOS / 无线 CarPlay 的媒体音频输出路由 */
+function createSilentWavUrl(): string {
+  const sampleRate = 8000;
+  const numSamples = 4000; // 0.5 秒静音
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+  const bytes = new Uint8Array(buffer);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return `data:audio/wav;base64,${btoa(bin)}`;
+}
+
 export class EngineAudio {
   private ctx: AudioContext | null = null;
+  private keepAliveAudio: HTMLAudioElement | null = null;
   private running = false;
   private workletReady = false;
   private workletNode: AudioWorkletNode | null = null;
@@ -222,29 +251,80 @@ export class EngineAudio {
     return this.workletReady;
   }
 
+  public getAudioState(): string {
+    return this.ctx ? this.ctx.state : 'idle';
+  }
+
   private configureAudioSession(): void {
-    // iOS Safari / 现代移动端设置 ambient 混音，不打断 CarPlay 导航或音乐
+    // 使用 playback 模式：无视 iPhone 侧边静音键，并正确路由到无线 CarPlay / 蓝牙车载音响
     const nav = navigator as Navigator & { audioSession?: { type: string } };
     try {
       if (nav.audioSession) {
-        nav.audioSession.type = 'ambient';
+        nav.audioSession.type = 'playback';
       }
     } catch {
       // 忽略不支持的浏览器
     }
   }
 
+  private startCarPlayKeepAlive(): void {
+    try {
+      if (!this.keepAliveAudio) {
+        const el = document.createElement('audio');
+        el.src = createSilentWavUrl();
+        el.loop = true;
+        el.volume = 0.01;
+        el.setAttribute('playsinline', 'true');
+        el.setAttribute('webkit-playsinline', 'true');
+        this.keepAliveAudio = el;
+      }
+      void this.keepAliveAudio.play().catch(() => {
+        // 忽略自动播放策略拦截
+      });
+    } catch {
+      // 忽略
+    }
+  }
+
+  private stopCarPlayKeepAlive(): void {
+    try {
+      this.keepAliveAudio?.pause();
+    } catch {
+      // 忽略
+    }
+  }
+
   public async start(playIgnition = true): Promise<void> {
     this.configureAudioSession();
+    // 1. 在任何 await 之前（用户点击同步栈内）唤醒 iOS / CarPlay 媒体路由
+    this.startCarPlayKeepAlive();
 
+    let needBuild = false;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx({ latencyHint: 'interactive' });
-      await this.buildGraph(this.ctx);
+      needBuild = true;
     }
 
+    // 2. 必须在任何 await 之前同步调用 resume() + 播放 1-sample 静音帧，防止 iOS WKWebView 丢失用户手势导致永久 suspended
+    try {
+      const unlockBuf = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+      const unlockSrc = this.ctx.createBufferSource();
+      unlockSrc.buffer = unlockBuf;
+      unlockSrc.connect(this.ctx.destination);
+      unlockSrc.start(0);
+    } catch {
+      // 忽略
+    }
+    const resumePromise = this.ctx.state === 'suspended' ? this.ctx.resume().catch(() => undefined) : Promise.resolve();
+
+    if (needBuild) {
+      await this.buildGraph(this.ctx);
+    }
+    await resumePromise;
+
     if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
+      await this.ctx.resume().catch(() => undefined);
     }
 
     this.running = true;
@@ -261,17 +341,22 @@ export class EngineAudio {
   }
 
   public async resumeIfNeeded(): Promise<void> {
-    if (this.ctx && this.running && this.ctx.state === 'suspended') {
-      try {
-        await this.ctx.resume();
-      } catch {
-        // 忽略后台自动恢复失败
+    if (this.ctx && this.running) {
+      this.configureAudioSession();
+      this.startCarPlayKeepAlive();
+      if (this.ctx.state === 'suspended') {
+        try {
+          await this.ctx.resume();
+        } catch {
+          // 忽略后台自动恢复失败
+        }
       }
     }
   }
 
   public stop(): void {
     this.running = false;
+    this.stopCarPlayKeepAlive();
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
     this.masterGain.gain.cancelScheduledValues(now);

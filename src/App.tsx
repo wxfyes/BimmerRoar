@@ -84,6 +84,7 @@ export const App: React.FC = () => {
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [popFlash, setPopFlash] = useState(false);
   const [workletActive, setWorkletActive] = useState<boolean | null>(null);
+  const [audioState, setAudioState] = useState<string>('idle');
   const [throttleDown, setThrottleDown] = useState(false);
   const [brakeDown, setBrakeDown] = useState(false);
 
@@ -207,6 +208,7 @@ export const App: React.FC = () => {
       try {
         await audio.start(withIgnition);
         setWorkletActive(audio.isWorkletActive());
+        setAudioState(audio.getAudioState());
         await provider.start();
         activeProviderRef.current = provider;
         gearbox.reset();
@@ -359,6 +361,7 @@ export const App: React.FC = () => {
         lastUiRender = now;
         setSnap(nextSnap);
         setStatusText(activeProviderRef.current.getStatus());
+        setAudioState(audioRef.current.getAudioState());
         if (runStartPerfRef.current !== null) {
           setLiveZeroTo100((now - runStartPerfRef.current) / 1000);
         }
@@ -418,8 +421,8 @@ export const App: React.FC = () => {
       <div className="status-strip">
         <span className="status-text">{statusText}</span>
         {workletActive !== null && (
-          <span className={`engine-pill ${workletActive ? 'ok' : 'fallback'}`}>
-            {workletActive ? 'AudioWorklet 物理内核' : '谐波兼容内核'}
+          <span className={`engine-pill ${workletActive && audioState === 'running' ? 'ok' : 'fallback'}`}>
+            {workletActive ? '物理内核' : '谐波内核'} · {audioState}
           </span>
         )}
       </div>
