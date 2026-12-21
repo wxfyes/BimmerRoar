@@ -445,7 +445,7 @@ export class EngineAudio {
     this.masterGain?.gain.setTargetAtTime(this.settings.volume, now, 0.06);
 
     if (playIgnition) {
-      if (this.preset.kind === 'ev-jet') {
+      if (this.preset.kind === 'ev-jet' || this.preset.id === 'bmw-i3-iconic') {
         this.playEvBootChime();
       } else {
         this.playStarter();
@@ -1239,13 +1239,18 @@ export class EngineAudio {
         5800,
         (1400 + 4200 * (0.35 + 0.65 * load) * (0.42 + 0.58 * rpmNorm)) * toneScale * valveCutoffScale
       );
+      const i3MotionEnv =
+        p.id === 'bmw-i3-iconic'
+          ? speedKmh < 0.6 && load < 0.09
+            ? 0.0001
+            : Math.min(1, speedKmh / 10 + Math.max(0, load - 0.06) * 1.35)
+          : 1;
       const sampleLevel =
         s.gain *
         0.68 *
         valveLevelScale *
         (p.id === 'bmw-i3-iconic'
-          ? Math.max(0.05, Math.min(1, speedKmh / 10 + Math.max(0, load - 0.06) * 1.35)) *
-            (0.32 + 0.36 * rpmNorm + 0.48 * load)
+          ? i3MotionEnv * (0.34 + 0.36 * rpmNorm + 0.48 * load)
           : 0.42 + 0.28 * rpmNorm + 0.36 * load) *
         (0.75 + 0.28 * cfg.intensity);
       const lowShelfDb = (cfg.subBass * 3.8 - 0.5) * Math.min(1.1, modeSpec.sub);
