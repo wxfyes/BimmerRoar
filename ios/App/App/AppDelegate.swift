@@ -10,19 +10,99 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     private let locationManager = CLLocationManager()
     private var bgTickTimer: DispatchSourceTimer?
     private var isInBackground = false
+    private var pendingResumeWork: DispatchWorkItem?
+    private var lastAutoResumeTime: TimeInterval = 0
+    private var rapidInterruptCount: Int = 0
 
-    private func configureCarPlayAudioSession() {
+    private func configureCarPlayAudioSession(activate: Bool = true) {
         let session = AVAudioSession.sharedInstance()
         do {
+            // 始终使用 .playback + .mixWithOthers：
+            // 既支持锁屏/后台/无线 CarPlay 发声，又绝不顶停汽水音乐与高德导航
             try session.setCategory(
                 .playback,
                 mode: .default,
                 options: [.mixWithOthers, .allowBluetoothA2DP]
             )
-            try session.setActive(true)
+            if activate {
+                try session.setActive(true)
+            }
         } catch {
             print("BimmerRoar AVAudioSession config error: \(error)")
         }
+    }
+
+    private func registerAudioObservers() {
+        let nc = NotificationCenter.default
+        nc.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleAudioRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+        nc.addObserver(
+            self,
+            selector: #selector(handleMediaServicesReset(_:)),
+            name: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+    }
+
+    private func scheduleMixResume(delay: TimeInterval) {
+        pendingResumeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            self.configureCarPlayAudioSession(activate: true)
+            self.evalInWebView("window.__bimmerAudioResume && window.__bimmerAudioResume();")
+        }
+        pendingResumeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    @objc private func handleAudioInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else {
+            return
+        }
+
+        let now = Date().timeIntervalSince1970
+
+        if type == .began {
+            // 汽水音乐/网易云等音乐 App 开始播放时会触发 .began 且不会发 .ended；
+            // 延迟 0.65s 以纯 .mixWithOthers 模式无感拉回声浪，与音乐叠加共存（绝不暂停音乐）。
+            // 若短时间内被连续强行打断（如接听电话），自动退避避免反复抢焦点。
+            if now - lastAutoResumeTime < 2.2 {
+                rapidInterruptCount += 1
+            } else {
+                rapidInterruptCount = 0
+            }
+            if rapidInterruptCount >= 2 {
+                return
+            }
+            lastAutoResumeTime = now
+            scheduleMixResume(delay: 0.65)
+        } else if type == .ended {
+            rapidInterruptCount = 0
+            scheduleMixResume(delay: 0.25)
+        }
+    }
+
+    @objc private func handleAudioRouteChange(_ notification: Notification) {
+        // 连接/切换无线 CarPlay、蓝牙车载音响时重新确保混音会话活跃
+        rapidInterruptCount = 0
+        scheduleMixResume(delay: 0.4)
+    }
+
+    @objc private func handleMediaServicesReset(_ notification: Notification) {
+        rapidInterruptCount = 0
+        scheduleMixResume(delay: 0.5)
     }
 
     private func configureNativeLocation() {
@@ -88,6 +168,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         configureCarPlayAudioSession()
+        registerAudioObservers()
         configureNativeLocation()
         UIApplication.shared.isIdleTimerDisabled = true
         return true
@@ -99,24 +180,29 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
 
     func applicationDidEnterBackground(_ application: UIApplication) {
         isInBackground = true
-        configureCarPlayAudioSession()
+        configureCarPlayAudioSession(activate: true)
         locationManager.startUpdatingLocation()
         startBackgroundTicker()
     }
 
     func applicationWillEnterForeground(_ application: UIApplication) {
         isInBackground = false
+        rapidInterruptCount = 0
         stopBackgroundTicker()
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
         isInBackground = false
+        rapidInterruptCount = 0
         stopBackgroundTicker()
-        configureCarPlayAudioSession()
+        configureCarPlayAudioSession(activate: true)
+        evalInWebView("window.__bimmerAudioResume && window.__bimmerAudioResume();")
         locationManager.startUpdatingLocation()
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
+        pendingResumeWork?.cancel()
+        NotificationCenter.default.removeObserver(self)
         stopBackgroundTicker()
         locationManager.stopUpdatingLocation()
     }

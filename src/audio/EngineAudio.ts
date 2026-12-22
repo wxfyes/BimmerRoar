@@ -247,10 +247,27 @@ function createSilentWavUrl(): string {
   return `data:audio/wav;base64,${btoa(bin)}`;
 }
 
+declare global {
+  interface Window {
+    __bimmerAudioResume?: () => void;
+    Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
+  }
+}
+
+function isNativeIosApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.location.protocol === 'capacitor:') return true;
+  const cap = window.Capacitor;
+  if (cap?.isNativePlatform?.() && cap?.getPlatform?.() === 'ios') return true;
+  return false;
+}
+
 export class EngineAudio {
   private ctx: AudioContext | null = null;
   private keepAliveAudio: HTMLAudioElement | null = null;
   private running = false;
+  private autoResumeAttempts = 0;
+  private autoResumeTimer: number | null = null;
   private workletReady = false;
   private workletNode: AudioWorkletNode | null = null;
 
@@ -366,6 +383,9 @@ export class EngineAudio {
   }
 
   private configureAudioSession(): void {
+    // 原生 iOS App 由 AppDelegate.swift 严格控制 AVAudioSession(.playback + .mixWithOthers)，
+    // 严禁在 WKWebView 里把 navigator.audioSession.type 改成 'playback'，否则会覆盖混音并顶停汽水音乐！
+    if (isNativeIosApp()) return;
     const nav = navigator as Navigator & { audioSession?: { type: string } };
     try {
       if (nav.audioSession) {
@@ -377,6 +397,8 @@ export class EngineAudio {
   }
 
   private startCarPlayKeepAlive(): void {
+    // 原生 iOS App 严禁播放 HTML <audio> 标签（会导致 WebKit 强占独占媒体焦点、把汽水音乐直接顶停）
+    if (isNativeIosApp()) return;
     try {
       if (!this.keepAliveAudio) {
         const el = document.createElement('audio');
@@ -391,6 +413,37 @@ export class EngineAudio {
     } catch {
       // 忽略
     }
+  }
+
+  private bindAudioRecovery(ctx: AudioContext): void {
+    // 供 iOS AppDelegate.swift 在汽水音乐起歌/切歌或 CarPlay 切换后调用，无感恢复声浪混音
+    window.__bimmerAudioResume = () => {
+      this.autoResumeAttempts = 0;
+      void this.resumeIfNeeded();
+    };
+
+    ctx.onstatechange = () => {
+      if (!this.running || !this.ctx) return;
+      const st = this.ctx.state as string;
+      if (st === 'running') {
+        this.autoResumeAttempts = 0;
+        const now = this.ctx.currentTime;
+        this.masterGain?.gain.setTargetAtTime(this.settings.volume, now, 0.06);
+        return;
+      }
+      if ((st === 'interrupted' || st === 'suspended') && this.autoResumeAttempts < 3) {
+        this.autoResumeAttempts++;
+        if (this.autoResumeTimer !== null) {
+          window.clearTimeout(this.autoResumeTimer);
+        }
+        this.autoResumeTimer = window.setTimeout(() => {
+          this.autoResumeTimer = null;
+          if (this.running && this.ctx && (this.ctx.state as string) !== 'running') {
+            void this.ctx.resume().catch(() => {});
+          }
+        }, 700);
+      }
+    };
   }
 
   private stopCarPlayKeepAlive(): void {
@@ -411,6 +464,7 @@ export class EngineAudio {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+      this.bindAudioRecovery(this.ctx);
       needBuild = true;
     }
 
@@ -457,9 +511,12 @@ export class EngineAudio {
     if (this.ctx && this.running) {
       this.configureAudioSession();
       this.startCarPlayKeepAlive();
-      if (this.ctx.state === 'suspended') {
+      const st = this.ctx.state as string;
+      if (st === 'suspended' || st === 'interrupted') {
         try {
           await this.ctx.resume();
+          const now = this.ctx.currentTime;
+          this.masterGain?.gain.setTargetAtTime(this.settings.volume, now, 0.06);
         } catch {
           // 忽略
         }
@@ -1410,6 +1467,11 @@ export class EngineAudio {
 
   public dispose(): void {
     this.stop();
+    if (this.autoResumeTimer !== null) {
+      window.clearTimeout(this.autoResumeTimer);
+      this.autoResumeTimer = null;
+    }
+    window.__bimmerAudioResume = undefined;
     this.sampleEngine?.dispose();
     if (this.ctx) {
       void this.ctx.close();
