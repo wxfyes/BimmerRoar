@@ -352,6 +352,7 @@ export class EngineAudio {
   private attackTimer = 0;
   private attackCooldown = 0;
   private idleStillTimer = 0;
+  private idleCalm = 1; // 0 = 行驶/踩油门全开, 1 = 原地静止怠速收阀（纯电绝对静音，油车极轻几乎听不到）
   private cruiseTimer = 0; // 定速巡航持续计时（用于自动关闭排气阀门/电车温柔退隐）
   private cruiseCalm = 0; // 0 = 激进开阀, 1 = 平稳巡航收阀
   private lopePhase = 0;
@@ -1118,13 +1119,19 @@ export class EngineAudio {
     }
     this.speedBoostGain?.gain.setTargetAtTime(Math.pow(10, speedDb / 20), now, 0.12);
 
-    if (cfg.idleMute && speedKmh < 1.2 && loadInput < 0.12 && this.starterFlareTimer <= 0) {
+    if (cfg.idleMute && speedKmh < 2.2 && loadInput < 0.16 && this.starterFlareTimer <= 0) {
       this.idleStillTimer += dt;
     } else {
       this.idleStillTimer = 0;
     }
     const muteFactor = cfg.idleMute && this.idleStillTimer > 2.0 ? 0.0001 : 1.0;
     this.masterGain?.gain.setTargetAtTime(cfg.volume * muteFactor, now, muteFactor < 0.1 ? 0.45 : 0.04);
+
+    // 真实座舱静止怠速状态：停车静止（抗 GPS 微漂移）且未踩油门时自动收阀静音/极轻怠速，踩油门 0.04s 瞬时爆发
+    const isAtIdle = speedKmh < 2.2 && loadInput < 0.16 && this.starterFlareTimer <= 0;
+    const targetIdleCalm = isAtIdle ? 1 : 0;
+    const idleTau = targetIdleCalm > this.idleCalm ? 0.38 : 0.04;
+    this.idleCalm += (targetIdleCalm - this.idleCalm) * (1 - Math.exp(-dt / idleTau));
 
     // 定速巡航状态检测：车速 > 18 km/h 且低负载匀速持续 > 1.0s 时自动平滑收阀/退隐（赛道模式几乎不收阀）
     const isSteadyCruise = speedKmh > 18 && !overrun && loadInput < 0.24;
@@ -1157,7 +1164,12 @@ export class EngineAudio {
         Math.min(1, (rpmInput - p.idleRpm) / Math.max(1000, p.redlineRpm - p.idleRpm))
       );
 
-      const activeMotion = Math.max(0, Math.min(1, speedKmh / 6 + Math.max(0, loadInput - 0.08) * 1.4));
+      // 纯电静止彻底 0 声音（抗 GPS 原地漂移），车轮起步或明确踩电门再丝滑淡入
+      const activeMotion =
+        this.idleCalm > 0.98
+          ? 0
+          : (1 - this.idleCalm) *
+            Math.max(0, Math.min(1, Math.max(0, speedKmh - 1.5) / 6 + Math.max(0, loadInput - 0.12) * 1.45));
       const thrust = Math.max(speedNorm * 0.72, rpmNorm * 0.85);
       const toneScale = Math.pow(2, cfg.tone * 0.35);
 
@@ -1293,28 +1305,41 @@ export class EngineAudio {
       const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.28);
       const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.34);
 
-      // 放宽实车采样高频带宽至 8.8kHz，保留真车发动机清澈机械声与金属排气质感，彻底告别闷罐噪音
-      const sampleCutoff = Math.min(
+      // 真实座舱静止收阀：油车原地等红灯音量柔降至 ~12% 且滤波收暗至隔音玻璃听感，几乎听不到；一踩油门 0.04s 瞬间全开
+      const idleLevelMul = 1 - this.idleCalm * 0.82;
+      const idleCutMul = 1 - this.idleCalm * 0.72;
+
+      // 放宽实车采样高频带宽至 8.8kHz，保留真车发动机清澈机械声与金属排气质感；静止时收暗去杂音
+      const baseSampleCutoff = Math.min(
         8800,
         Math.max(
           2200,
           (2600 + 5400 * (0.4 + 0.6 * load) * (0.45 + 0.55 * rpmNorm)) * toneScale * valveCutoffScale
         )
       );
+      const sampleCutoff = Math.max(560, baseSampleCutoff * idleCutMul);
+
+      // 纯电 BMW i3 原厂声浪静止时 100% 绝对静音，起步后丝滑淡入
       const i3MotionEnv =
         p.id === 'bmw-i3-iconic'
-          ? speedKmh < 0.6 && load < 0.09
+          ? this.idleCalm > 0.98
             ? 0.0001
-            : Math.min(1, speedKmh / 10 + Math.max(0, load - 0.06) * 1.35)
+            : Math.max(
+                0.0001,
+                (1 - this.idleCalm) *
+                  Math.min(1, Math.max(0, speedKmh - 1.5) / 10 + Math.max(0, load - 0.12) * 1.45)
+              )
           : 1;
       const sampleLevel =
-        s.gain *
-        0.7 *
-        valveLevelScale *
-        (p.id === 'bmw-i3-iconic'
-          ? i3MotionEnv * (0.34 + 0.36 * rpmNorm + 0.48 * load)
-          : 0.4 + 0.28 * rpmNorm + 0.38 * load) *
-        (0.75 + 0.28 * cfg.intensity);
+        p.id === 'bmw-i3-iconic' && this.idleCalm > 0.98
+          ? 0.0001
+          : s.gain *
+            0.7 *
+            valveLevelScale *
+            (p.id === 'bmw-i3-iconic'
+              ? i3MotionEnv * (0.34 + 0.36 * rpmNorm + 0.48 * load)
+              : idleLevelMul * (0.4 + 0.28 * rpmNorm + 0.38 * load)) *
+            (0.75 + 0.28 * cfg.intensity);
       // 默认 subBass=0.2 时低频平直紧致不轰头，用户想加低音时才柔和提升
       const lowShelfDb = (cfg.subBass - 0.25) * 4.0 * Math.min(1.0, modeSpec.sub);
 
@@ -1392,9 +1417,11 @@ export class EngineAudio {
     this.oscA?.frequency.setTargetAtTime(baseFreq, now, 0.015);
     this.oscB?.frequency.setTargetAtTime(baseFreq * 1.004, now, 0.015);
 
-    // 3. 给油/收油低通截止（叠加 4 种驾驶模式真实排气阀门开度 + 定速巡航自动收阀）
-    const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.4);
-    const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.38);
+    // 3. 给油/收油低通截止（叠加 4 种驾驶模式真实排气阀门开度 + 定速巡航自动收阀 + 原地静止收阀）
+    const idleLevelMul = 1 - this.idleCalm * 0.84;
+    const idleCutMul = 1 - this.idleCalm * 0.65;
+    const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.4) * idleCutMul;
+    const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.38) * idleLevelMul;
     const toneScale = Math.pow(2, cfg.tone * 0.55);
     const [cutMin, cutMax] = s.cutoff;
     const onCutoff = Math.min(
@@ -1409,8 +1436,8 @@ export class EngineAudio {
     );
     this.onExhaust?.frequency.setTargetAtTime(onCutoff, now, 0.025);
     this.onExhaust?.Q.setTargetAtTime(s.resonance * (1 - this.cruiseCalm * 0.25), now, 0.04);
-    this.offExhaust?.frequency.setTargetAtTime(Math.max(180, onCutoff * 0.54), now, 0.03);
-    this.harshCutLP?.frequency.setTargetAtTime(Math.max(2000, 5400 * toneScale * valveCutoffScale), now, 0.05);
+    this.offExhaust?.frequency.setTargetAtTime(Math.max(160, onCutoff * 0.54), now, 0.03);
+    this.harshCutLP?.frequency.setTargetAtTime(Math.max(750, 5400 * toneScale * valveCutoffScale), now, 0.05);
 
     const mix = overrun ? 0.14 : Math.max(0.24, Math.min(1, 0.34 + load * 0.66));
     this.onGain?.gain.setTargetAtTime(Math.sin((Math.PI / 2) * mix), now, 0.03);
@@ -1432,7 +1459,8 @@ export class EngineAudio {
     while (subFreq < 52) subFreq *= 2;
     this.subOsc1?.frequency.setTargetAtTime(subFreq, now, 0.02);
     this.subOsc2?.frequency.setTargetAtTime(subFreq * 0.5 < 42 ? subFreq * 1.5 : subFreq * 0.5, now, 0.02);
-    const subWeight = (s.subBassWeight ?? 1.0) * cfg.subBass * modeSpec.sub * (1 - this.cruiseCalm * 0.4);
+    const subWeight =
+      (s.subBassWeight ?? 1.0) * cfg.subBass * modeSpec.sub * (1 - this.cruiseCalm * 0.4) * (1 - this.idleCalm * 0.88);
     const subAmount =
       subWeight * 0.35 * (0.14 + 0.36 * load + 0.14 * (1 - rpmNorm * 0.4) + attackBoost * 0.3) * (overrun ? 0.55 : 1.0);
     this.subGain?.gain.setTargetAtTime(subAmount, now, 0.028);

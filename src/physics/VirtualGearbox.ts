@@ -143,8 +143,9 @@ export class VirtualGearbox {
     if (telemetry.throttleOverride !== undefined) {
       targetLoad = clamp(telemetry.throttleOverride, 0, 1);
       overrun = targetLoad < 0.06 && speedMs > 1.8 && this.rpm > p.idleRpm * 1.22;
-    } else if (speedMs < 0.4 && Math.abs(accel) < 0.22) {
-      targetLoad = 0.04;
+    } else if (speedMs < 0.7 && accel < 0.45) {
+      // 停车等红灯抗 GPS 微小漂移，锁定极低怠速负载，防止原地误发声
+      targetLoad = 0.03;
     } else if (accel > -0.18) {
       targetLoad = clamp(0.16 + 0.24 * accel * (0.58 + 0.85 * settings.intensity), 0.08, 1);
     } else if (speedMs > 1.8) {

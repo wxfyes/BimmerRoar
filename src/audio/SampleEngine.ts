@@ -275,7 +275,7 @@ export class SampleEngine {
     }
 
     this.bodyEQ.gain.setTargetAtTime(Math.max(-3.0, Math.min(2.5, lowShelfDb)), now, 0.05);
-    this.filterNode.frequency.setTargetAtTime(Math.max(1200, Math.min(8800, cutoffHz)), now, 0.04);
+    this.filterNode.frequency.setTargetAtTime(Math.max(520, Math.min(8800, cutoffHz)), now, 0.04);
     this.outputNode.gain.setTargetAtTime(Math.max(0.0001, Math.min(0.76, masterLevel)), now, 0.035);
   }
 
