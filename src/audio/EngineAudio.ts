@@ -571,16 +571,16 @@ export class EngineAudio {
     this.throatEQ.frequency.value = 210;
     this.throatEQ.gain.value = 4.2;
 
-    // 汽车大消音鼓特征凹陷：挖掉 880Hz 附近的摩托车尖细鼻音，瞬间变成厚重宽阔的大排量汽车感
+    // 轻度中频修饰（保留清晰发动机机械声，避免挖过头导致发空发闷）
     this.midScoopEQ = ctx.createBiquadFilter();
     this.midScoopEQ.type = 'peaking';
-    this.midScoopEQ.frequency.value = 880;
+    this.midScoopEQ.frequency.value = 860;
     this.midScoopEQ.Q.value = 0.85;
-    this.midScoopEQ.gain.value = -5.5;
+    this.midScoopEQ.gain.value = -2.8;
 
     this.harshCutLP = ctx.createBiquadFilter();
     this.harshCutLP.type = 'lowpass';
-    this.harshCutLP.frequency.value = 3400;
+    this.harshCutLP.frequency.value = 5200;
     this.harshCutLP.Q.value = 0.7;
 
     this.onGain.connect(this.firingEQ);
@@ -594,9 +594,10 @@ export class EngineAudio {
     this.dryGain = ctx.createGain();
     this.wetGain = ctx.createGain();
     this.convolver = ctx.createConvolver();
+    // 68Hz 高通切掉密闭车厢容易嗡嗡共振的次低频
     this.highpass = ctx.createBiquadFilter();
     this.highpass.type = 'highpass';
-    this.highpass.frequency.value = 30;
+    this.highpass.frequency.value = 68;
 
     this.harshCutLP.connect(this.dryGain);
     this.harshCutLP.connect(this.convolver);
@@ -1231,13 +1232,17 @@ export class EngineAudio {
       }
       this.lastLoad = load;
 
-      const toneScale = Math.pow(2, cfg.tone * 0.55);
-      const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.42);
-      const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.38);
+      const toneScale = Math.pow(2, cfg.tone * 0.48);
+      const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.28);
+      const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.34);
 
+      // 放宽实车采样高频带宽至 8.8kHz，保留真车发动机清澈机械声与金属排气质感，彻底告别闷罐噪音
       const sampleCutoff = Math.min(
-        5800,
-        (1400 + 4200 * (0.35 + 0.65 * load) * (0.42 + 0.58 * rpmNorm)) * toneScale * valveCutoffScale
+        8800,
+        Math.max(
+          2200,
+          (2600 + 5400 * (0.4 + 0.6 * load) * (0.45 + 0.55 * rpmNorm)) * toneScale * valveCutoffScale
+        )
       );
       const i3MotionEnv =
         p.id === 'bmw-i3-iconic'
@@ -1247,28 +1252,19 @@ export class EngineAudio {
           : 1;
       const sampleLevel =
         s.gain *
-        0.68 *
+        0.7 *
         valveLevelScale *
         (p.id === 'bmw-i3-iconic'
           ? i3MotionEnv * (0.34 + 0.36 * rpmNorm + 0.48 * load)
-          : 0.42 + 0.28 * rpmNorm + 0.36 * load) *
+          : 0.4 + 0.28 * rpmNorm + 0.38 * load) *
         (0.75 + 0.28 * cfg.intensity);
-      const lowShelfDb = (cfg.subBass * 3.8 - 0.5) * Math.min(1.1, modeSpec.sub);
+      // 默认 subBass=0.2 时低频平直紧致不轰头，用户想加低音时才柔和提升
+      const lowShelfDb = (cfg.subBass - 0.25) * 4.0 * Math.min(1.0, modeSpec.sub);
 
       this.sampleEngine.update(rpm, load, overrun, sampleLevel, sampleCutoff, lowShelfDb);
 
-      // 叠加极克制的车载座椅低音炮共鸣衬托真车排气厚度（留足净空绝不爆低音）
-      const firingFreq = (rpm / 120) * p.cylinders;
-      let subFreq = firingFreq;
-      while (subFreq > 100) subFreq *= 0.5;
-      while (subFreq < 44) subFreq *= 2;
-      this.subOsc1?.frequency.setTargetAtTime(subFreq, now, 0.03);
-      this.subOsc2?.frequency.setTargetAtTime(subFreq * 0.5 < 34 ? subFreq * 1.5 : subFreq * 0.5, now, 0.03);
-      this.subGain?.gain.setTargetAtTime(
-        cfg.subBass * Math.min(1.1, modeSpec.sub) * 0.1 * (0.25 + 0.75 * load) * (1 - this.cruiseCalm * 0.4),
-        now,
-        0.04
-      );
+      // 彻底关闭真车采样模式的人工正弦次低音波，杜绝宝马座椅低音炮产生“飞机嗡嗡”车厢共振！
+      this.subGain?.gain.setTargetAtTime(0.0001, now, 0.03);
       this.turboOsc?.frequency.setTargetAtTime(1700 + this.boost * 5600, now, 0.04);
       this.turboGain?.gain.setTargetAtTime(s.turbo * this.boost * 0.035, now, 0.04);
 
@@ -1356,32 +1352,32 @@ export class EngineAudio {
     );
     this.onExhaust?.frequency.setTargetAtTime(onCutoff, now, 0.025);
     this.onExhaust?.Q.setTargetAtTime(s.resonance * (1 - this.cruiseCalm * 0.25), now, 0.04);
-    this.offExhaust?.frequency.setTargetAtTime(Math.max(130, onCutoff * 0.48), now, 0.03);
-    this.harshCutLP?.frequency.setTargetAtTime(Math.max(1200, 3800 * toneScale * valveCutoffScale), now, 0.05);
+    this.offExhaust?.frequency.setTargetAtTime(Math.max(180, onCutoff * 0.54), now, 0.03);
+    this.harshCutLP?.frequency.setTargetAtTime(Math.max(2000, 5400 * toneScale * valveCutoffScale), now, 0.05);
 
     const mix = overrun ? 0.14 : Math.max(0.24, Math.min(1, 0.34 + load * 0.66));
     this.onGain?.gain.setTargetAtTime(Math.sin((Math.PI / 2) * mix), now, 0.03);
     this.offGain?.gain.setTargetAtTime(Math.cos((Math.PI / 2) * mix), now, 0.03);
 
     const firingFreq = (rpm / 120) * p.cylinders;
-    this.burbleOsc?.frequency.setTargetAtTime(Math.max(28, firingFreq * 0.5), now, 0.02);
+    this.burbleOsc?.frequency.setTargetAtTime(Math.max(32, firingFreq * 0.5), now, 0.02);
     this.burbleGain?.gain.setTargetAtTime(
-      overrun && driveMode !== 'eco' ? 0.3 * modeSpec.vol * (0.55 + cfg.intensity * 0.65) : 0.001,
+      overrun && driveMode !== 'eco' ? 0.22 * modeSpec.vol * (0.55 + cfg.intensity * 0.65) : 0.001,
       now,
       0.04
     );
 
-    this.firingEQ?.frequency.setTargetAtTime(Math.max(38, Math.min(1400, firingFreq)), now, 0.02);
+    this.firingEQ?.frequency.setTargetAtTime(Math.max(48, Math.min(1600, firingFreq)), now, 0.02);
 
-    // 4. 车载低音炮次谐波通道（随驾驶模式和巡航阀门联动）
+    // 4. 车载低音炮次谐波通道（大幅克制以适应宝马座椅低音炮，杜绝嗡嗡噪音）
     let subFreq = firingFreq;
     while (subFreq > 108) subFreq *= 0.5;
-    while (subFreq < 44) subFreq *= 2;
+    while (subFreq < 52) subFreq *= 2;
     this.subOsc1?.frequency.setTargetAtTime(subFreq, now, 0.02);
-    this.subOsc2?.frequency.setTargetAtTime(subFreq * 0.5 < 34 ? subFreq * 1.5 : subFreq * 0.5, now, 0.02);
-    const subWeight = (s.subBassWeight ?? 1.0) * cfg.subBass * modeSpec.sub * (1 - this.cruiseCalm * 0.35);
+    this.subOsc2?.frequency.setTargetAtTime(subFreq * 0.5 < 42 ? subFreq * 1.5 : subFreq * 0.5, now, 0.02);
+    const subWeight = (s.subBassWeight ?? 1.0) * cfg.subBass * modeSpec.sub * (1 - this.cruiseCalm * 0.4);
     const subAmount =
-      subWeight * (0.16 + 0.38 * load + 0.16 * (1 - rpmNorm * 0.4) + attackBoost * 0.35) * (overrun ? 0.62 : 1.0);
+      subWeight * 0.35 * (0.14 + 0.36 * load + 0.14 * (1 - rpmNorm * 0.4) + attackBoost * 0.3) * (overrun ? 0.55 : 1.0);
     this.subGain?.gain.setTargetAtTime(subAmount, now, 0.028);
 
     // 5. 引擎主动态音量

@@ -201,9 +201,11 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     }
     measuredSpeed = Math.min(90, measuredSpeed);
 
-    if (dt >= 0.3 && this.lastFixTimePerf > 0) {
+    if (dt >= 0.25 && this.lastFixTimePerf > 0) {
       const rawAccel = Math.max(-9, Math.min(9, (measuredSpeed - this.lastSpeed) / dt));
-      this.accel = this.accel * 0.4 + rawAccel * 0.6;
+      // 刹车减速时提高最新观测权重，让松电门/刹车降档与真车几乎同步
+      const wNew = rawAccel < -0.5 ? 0.78 : 0.65;
+      this.accel = this.accel * (1 - wNew) + rawAccel * wNew;
       this.gpsHz = this.gpsHz === 0 ? 1 / dt : this.gpsHz * 0.7 + (1 / dt) * 0.3;
     }
 
@@ -234,13 +236,18 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       stale = true;
     }
 
-    // 手机 60Hz 加速度计瞬态补偿：踩电门瞬间立即提前响应，不等下一帧 GPS 回调
-    if (this.motionEnabled && this.motionBound && effectiveAccel >= -0.25 && this.imuAccelBoost > 0.15) {
-      effectiveAccel = Math.min(8.0, Math.max(effectiveAccel, 0) + this.imuAccelBoost * 0.72);
+    // 手机 60Hz 加速度计双向瞬态补偿：踩电门立即拉升，踩刹车立即协同跟进减速降档
+    if (this.motionEnabled && this.motionBound && this.imuAccelBoost > 0.18) {
+      if (effectiveAccel >= -0.25) {
+        effectiveAccel = Math.min(8.0, Math.max(effectiveAccel, 0) + this.imuAccelBoost * 0.72);
+      } else if (this.lastSpeed > 2.5 && this.imuAccelBoost > 0.35) {
+        effectiveAccel = Math.max(-8.5, effectiveAccel - this.imuAccelBoost * 0.55);
+      }
     }
 
-    const predSpeed = Math.max(0, this.lastSpeed + effectiveAccel * Math.min(elapsed, 1.0));
-    const speedTau = predSpeed > this.smoothSpeed ? 0.085 : 0.14;
+    const predSpeed = Math.max(0, this.lastSpeed + effectiveAccel * Math.min(elapsed, 0.95));
+    // 减速平滑时间收紧到 0.065s，彻底消除减速降档拖沓迟滞
+    const speedTau = predSpeed > this.smoothSpeed ? 0.075 : 0.065;
     this.smoothSpeed += (predSpeed - this.smoothSpeed) * (1 - Math.exp(-dt / speedTau));
 
     return {

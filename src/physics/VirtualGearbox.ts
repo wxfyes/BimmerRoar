@@ -69,31 +69,50 @@ export class VirtualGearbox {
     this.bovCounter++;
   }
 
+  /**
+   * 城市实用等效主减速比：
+   * 超跑原厂 1 档多设计为 75~95 km/h（为刷 0-100 成绩），在市区开到 60 码才换 1 次档极其憋屈。
+   * 这里保留每款车真实的 6/7/8 档落差比例，统一将 1 档红线标定在城市黄金 40 km/h（纯电 i3 为 46 km/h），
+   * 让舒适模式 0-60 码干脆连换 3 档，运动/赛道模式节奏同样紧凑爽快。
+   */
+  private getCityFinalDrive(): number {
+    const p = this.preset;
+    const firstGear = p.gearRatios[0] ?? 3.5;
+    const targetFirstKmh = p.id === 'bmw-i3-iconic' ? 42 : 34;
+    const targetFirstMs = targetFirstKmh / 3.6;
+    const wheelRpmAtTarget = (targetFirstMs / WHEEL_CIRCUMFERENCE_M) * 60;
+    const cityFinal = p.redlineRpm / Math.max(1, wheelRpmAtTarget * firstGear);
+    // 确保不会把原本就更密的齿比变疏
+    return Math.max(p.finalDrive, cityFinal);
+  }
+
   private wheelRpmToEngineRpm(speedMs: number, gearIdx: number): number {
     const wheelRpm = (speedMs / WHEEL_CIRCUMFERENCE_M) * 60;
     const ratio = this.preset.gearRatios[gearIdx] ?? 1;
-    return wheelRpm * ratio * this.preset.finalDrive;
+    return wheelRpm * ratio * this.getCityFinalDrive();
   }
 
   private computeShiftThresholds(): [number, number] {
     const red = this.preset.redlineRpm;
     if (this.mode === 'eco') {
-      const upRatio = 0.34 + 0.34 * (this.upEffort * this.upEffort);
-      const downRatio = 0.18 + 0.12 * this.downEffort;
+      const upRatio = 0.34 + 0.24 * this.upEffort;
+      const downRatio = 0.2 + 0.08 * this.downEffort;
       return [red * downRatio, red * upRatio];
     }
     if (this.mode === 'comfort') {
-      const upRatio = 0.45 + 0.44 * (this.upEffort * this.upEffort);
-      const downRatio = 0.22 + 0.2 * this.downEffort;
+      // 舒适模式：正常城市起步 20-24 / 35-40 / 50-58 km/h 顺畅升档
+      const upRatio = 0.44 + 0.34 * this.upEffort;
+      const downRatio = 0.26 + 0.14 * this.downEffort;
       return [red * downRatio, red * upRatio];
     }
     if (this.mode === 'track') {
-      const upRatio = 0.8 + 0.16 * this.upEffort;
-      const downRatio = 0.45 + 0.15 * this.downEffort;
+      const upRatio = 0.76 + 0.18 * this.upEffort;
+      const downRatio = 0.46 + 0.14 * this.downEffort;
       return [red * downRatio, red * upRatio];
     }
-    const upRatio = 0.52 + 0.43 * Math.pow(this.push, 0.6);
-    const downRatio = 0.26 + 0.34 * this.downEffort;
+    // 运动模式：正常提速 27-33 / 44-53 / 62-75 km/h 凌厉升档
+    const upRatio = 0.56 + 0.32 * Math.pow(this.push, 0.7);
+    const downRatio = 0.34 + 0.18 * this.downEffort;
     return [red * downRatio, red * upRatio];
   }
 
@@ -123,17 +142,17 @@ export class VirtualGearbox {
 
     if (telemetry.throttleOverride !== undefined) {
       targetLoad = clamp(telemetry.throttleOverride, 0, 1);
-      overrun = targetLoad < 0.06 && speedMs > 2.0 && this.rpm > p.idleRpm * 1.25;
-    } else if (speedMs < 0.4 && Math.abs(accel) < 0.25) {
+      overrun = targetLoad < 0.06 && speedMs > 1.8 && this.rpm > p.idleRpm * 1.22;
+    } else if (speedMs < 0.4 && Math.abs(accel) < 0.22) {
       targetLoad = 0.04;
-    } else if (accel > -0.25) {
-      targetLoad = clamp(0.18 + 0.32 * accel * (0.58 + 0.9 * settings.intensity), 0.08, 1);
-    } else if (speedMs > 2.0) {
+    } else if (accel > -0.18) {
+      targetLoad = clamp(0.16 + 0.24 * accel * (0.58 + 0.85 * settings.intensity), 0.08, 1);
+    } else if (speedMs > 1.8) {
       targetLoad = 0;
       overrun = true;
     }
 
-    const loadTau = targetLoad > this.load ? 0.045 : 0.13;
+    const loadTau = targetLoad > this.load ? 0.04 : 0.095;
     this.load += (targetLoad - this.load) * (1 - Math.exp(-dt / loadTau));
 
     // 纯电科幻起飞 / 汉斯·季默模式（无换挡直驱电机万转连续拉升）
@@ -186,37 +205,42 @@ export class VirtualGearbox {
 
     const maxGear = p.gearRatios.length - 1;
     const isSmoothEv = p.id === 'bmw-i3-iconic';
-    if (this.shiftCooldown <= 0 && speedMs > 1.5) {
-      const canUpshift = this.gear < maxGear && (this.holdUpTimer <= 0 || rawGearRpm > p.redlineRpm * 0.95);
+    if (speedMs < 2.2 && this.gear > 0) {
+      // 极低速滑停（<8 km/h）直接干脆归回 1 档，不拖高档
+      this.gear = 0;
+    } else if (this.shiftCooldown <= 0 && speedMs > 1.5) {
+      const canUpshift = this.gear < maxGear && (this.holdUpTimer <= 0 || rawGearRpm > p.redlineRpm * 0.93);
       if (canUpshift && rawGearRpm >= upRpm && !overrun) {
         this.gear++;
         this.shifting = isSmoothEv ? 'none' : 'up';
-        // 纯电 i3 原厂声浪不做燃油断油切断，彻底消除 40-60km/h 切音杂音
-        this.cutTimer = isSmoothEv ? 0 : p.shiftTime;
-        this.shiftCooldown = Math.max(0.65, p.shiftTime * 4);
+        // 燃油车升档干脆短断油，听出清晰的换挡节奏；纯电 i3 保持零断油丝滑阶梯
+        this.cutTimer = isSmoothEv ? 0 : Math.max(0.07, p.shiftTime);
+        this.shiftCooldown = 0.38;
         if (!isSmoothEv && this.mode !== 'eco' && this.load > 0.45 && p.sound.pops > 0.25) {
           const popMul = this.mode === 'comfort' ? 0.5 : this.mode === 'track' ? 1.05 : 0.85;
           this.schedulePopBurst(1, (0.72 + this.load * 0.25) * popMul);
         }
       } else if (this.gear > 0) {
         const nextLowRpm = this.wheelRpmToEngineRpm(speedMs, this.gear - 1);
+        // 贴合真车的减速/刹车降档门槛：刹车越猛越早干脆连降
+        const brakeBias = overrun && accel < -1.8 ? 0.05 : 0;
         const coastDownLimit =
           this.mode === 'track'
-            ? p.redlineRpm * 0.45
+            ? p.redlineRpm * (0.56 + brakeBias)
             : this.mode === 'sport'
-              ? p.redlineRpm * 0.38
+              ? p.redlineRpm * (0.46 + brakeBias)
               : this.mode === 'eco'
-                ? p.redlineRpm * 0.22
-                : p.redlineRpm * 0.28;
+                ? p.redlineRpm * 0.26
+                : p.redlineRpm * (0.35 + brakeBias * 0.6);
         const shouldDownshift =
           (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm);
         if (shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
           this.gear--;
           this.shifting = isSmoothEv ? 'none' : 'down';
-          this.blipTimer = isSmoothEv || this.mode === 'eco' ? 0 : 0.14;
-          this.holdUpTimer = 2.0;
-          this.shiftCooldown = 0.65;
-          // 降档放炮错峰延后到补油之后再响（避开补油瞬态峰值叠加破音）
+          // 干脆利落的降档自动补油（Rev-Match Blip）
+          this.blipTimer = isSmoothEv || this.mode === 'eco' ? 0 : 0.145;
+          this.holdUpTimer = 1.1;
+          this.shiftCooldown = 0.3;
           if (!isSmoothEv && p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
             this.pendingPops.push({
               delay: 0.16,
@@ -225,11 +249,9 @@ export class VirtualGearbox {
           }
         }
       }
-    } else if (speedMs < 1.0 && this.gear > 0) {
-      this.gear = 0;
     }
 
-    // 4. 转速计算 + 离合滑磨 + 补油 + 断油 + 红线限转
+    // 4. 转速计算 + 离合滑磨 + 干脆补油 + 断油 + 红线限转
     let targetRpm = Math.max(p.idleRpm, this.wheelRpmToEngineRpm(speedMs, this.gear));
     if (this.gear === 0 && speedMs < 4.5 && this.load > 0.15) {
       targetRpm = Math.max(targetRpm, p.idleRpm + this.load * 1350);
@@ -239,11 +261,12 @@ export class VirtualGearbox {
     let effectiveOverrun = overrun;
 
     if (this.cutTimer > 0) {
-      effectiveLoad *= 0.12;
+      effectiveLoad *= 0.08;
     }
     if (this.blipTimer > 0) {
-      effectiveLoad = Math.max(effectiveLoad, 0.58);
-      targetRpm *= 1.12;
+      // 降档补油瞬间精准上挑转速并短促开阀，声音干脆清脆不黏糊
+      effectiveLoad = Math.max(effectiveLoad, 0.74);
+      targetRpm = Math.min(p.redlineRpm * 0.95, Math.max(targetRpm * 1.15, targetRpm + 820));
       effectiveOverrun = false;
     }
 
@@ -258,7 +281,14 @@ export class VirtualGearbox {
       this.limiterPhase = 0;
     }
 
-    const rpmTau = isSmoothEv ? 0.14 : this.shifting === 'down' ? 0.085 : this.shifting === 'up' ? 0.065 : 0.055;
+    // 升档干脆落转 (0.030s)，降档干脆上冲补油 (0.025s)，平时丝滑跟脚 (0.048s)
+    const rpmTau = isSmoothEv
+      ? 0.13
+      : this.blipTimer > 0
+        ? 0.025
+        : this.cutTimer > 0
+          ? 0.03
+          : 0.048;
     this.rpm += (targetRpm - this.rpm) * (1 - Math.exp(-dt / rpmTau));
 
     // 5. 急收油回火上膛与连发触发

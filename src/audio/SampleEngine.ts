@@ -35,6 +35,7 @@ export class SampleEngine {
   private highpassNode: BiquadFilterNode;
   private filterNode: BiquadFilterNode;
   private bodyEQ: BiquadFilterNode;
+  private presenceEQ: BiquadFilterNode;
 
   private cache = new Map<string, CachedPack>();
   private loadingId: string | null = null;
@@ -53,28 +54,36 @@ export class SampleEngine {
     this.ctx = ctx;
     this.onStatusChange = onStatusChange;
 
-    // 45Hz 高通滤除实车录音里的车厢次声震动与低频扑麦杂音
+    // 78Hz 高通精准切掉宝马密闭车厢与座椅低音炮的“飞机嗡嗡”轰头共振，保留真实紧致排气低频
     this.highpassNode = ctx.createBiquadFilter();
     this.highpassNode.type = 'highpass';
-    this.highpassNode.frequency.value = 45;
+    this.highpassNode.frequency.value = 78;
     this.highpassNode.Q.value = 0.7;
 
     this.bodyEQ = ctx.createBiquadFilter();
     this.bodyEQ.type = 'lowshelf';
-    this.bodyEQ.frequency.value = 115;
-    this.bodyEQ.gain.value = 2.0;
+    this.bodyEQ.frequency.value = 135;
+    this.bodyEQ.gain.value = 0;
 
-    // 柔和低通滤除实车户外录音 >5.8kHz 的风噪/沙沙底噪
+    // 1.65kHz 轻微临场感提亮，还原真实发动机的机械咬合颗粒感与排气金属质感
+    this.presenceEQ = ctx.createBiquadFilter();
+    this.presenceEQ.type = 'peaking';
+    this.presenceEQ.frequency.value = 1650;
+    this.presenceEQ.Q.value = 0.85;
+    this.presenceEQ.gain.value = 1.8;
+
+    // 放开至 8.8kHz 还原真车清晰高频声浪（仅裁掉刺耳超高频嘶嘶风噪）
     this.filterNode = ctx.createBiquadFilter();
     this.filterNode.type = 'lowpass';
-    this.filterNode.frequency.value = 5400;
+    this.filterNode.frequency.value = 8800;
     this.filterNode.Q.value = 0.65;
 
     this.outputNode = ctx.createGain();
     this.outputNode.gain.value = 0.0001;
 
     this.highpassNode.connect(this.bodyEQ);
-    this.bodyEQ.connect(this.filterNode);
+    this.bodyEQ.connect(this.presenceEQ);
+    this.presenceEQ.connect(this.filterNode);
     this.filterNode.connect(this.outputNode);
     this.outputNode.connect(destination);
   }
@@ -216,12 +225,12 @@ export class SampleEngine {
         }
       }
 
-      // 动态变调率限幅防止低转/极高转过度失真，平滑时间加柔避免升/降档咔哒爆音
+      // 动态变调率限幅防止过度失真；收紧平滑时间让升档掉转与降档补油更加干脆利落
       const rate = Math.max(0.45, Math.min(2.0, clampedRpm / layer.rpm));
-      layer.source.playbackRate.setTargetAtTime(rate, now, 0.048);
+      layer.source.playbackRate.setTargetAtTime(rate, now, 0.024);
 
       const g = Math.max(0.0001, w * trackWeight * layer.baseGain);
-      layer.gainNode.gain.setTargetAtTime(g, now, 0.052);
+      layer.gainNode.gain.setTargetAtTime(g, now, 0.03);
     }
   }
 
@@ -253,9 +262,9 @@ export class SampleEngine {
     let offMix = 0.0;
 
     if (hasOff) {
-      // 给油与收油双轨用一阶平滑过渡，彻底杜绝降档补油瞬间 overrun 翻转导致的硬切爆音
-      const targetBlend = overrun ? 0.1 : Math.max(0.2, Math.min(1, 0.25 + load * 0.8));
-      this.smoothBlend += (targetBlend - this.smoothBlend) * 0.22;
+      // 给油与收油双轨快速平滑过渡，既杜绝爆音又让降档补油响应干脆跟脚
+      const targetBlend = overrun ? 0.08 : Math.max(0.22, Math.min(1, 0.28 + load * 0.78));
+      this.smoothBlend += (targetBlend - this.smoothBlend) * 0.32;
       onMix = Math.sin((this.smoothBlend * Math.PI) / 2);
       offMix = Math.cos((this.smoothBlend * Math.PI) / 2);
     }
@@ -265,9 +274,9 @@ export class SampleEngine {
       this.updateTrack(this.offLayers, rpm, offMix, now);
     }
 
-    this.bodyEQ.gain.setTargetAtTime(Math.max(-2, Math.min(3.5, lowShelfDb)), now, 0.06);
-    this.filterNode.frequency.setTargetAtTime(Math.max(520, Math.min(5400, cutoffHz)), now, 0.05);
-    this.outputNode.gain.setTargetAtTime(Math.max(0.0001, Math.min(0.72, masterLevel)), now, 0.05);
+    this.bodyEQ.gain.setTargetAtTime(Math.max(-3.0, Math.min(2.5, lowShelfDb)), now, 0.05);
+    this.filterNode.frequency.setTargetAtTime(Math.max(1200, Math.min(8800, cutoffHz)), now, 0.04);
+    this.outputNode.gain.setTargetAtTime(Math.max(0.0001, Math.min(0.76, masterLevel)), now, 0.035);
   }
 
   public dispose(): void {

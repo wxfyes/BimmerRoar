@@ -29,13 +29,13 @@ import type {
   TelemetrySourceType
 } from './types/engine';
 
-const STORAGE_KEY = 'bimmer-roar-state-v2';
+const STORAGE_KEY = 'bimmer-roar-state-v3';
 
 const DEFAULT_SETTINGS: AudioSettings = {
   volume: 0.85,
-  subBass: 0.85,
-  intensity: 0.75,
-  tone: -0.15,
+  subBass: 0.2,
+  intensity: 0.78,
+  tone: 0.15,
   popsEnabled: false,
   speedBoost: true,
   idleMute: false,
