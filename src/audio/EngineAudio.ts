@@ -1018,13 +1018,13 @@ export class EngineAudio {
     if (this.realPopsLoaded) return;
     try {
       const res = await fetch('/samples/pops/manifest.json');
-      if (!res.ok) return;
+      if (!res.ok && res.status !== 0) return;
       const manifest = (await res.json()) as { files?: string[] };
       if (!Array.isArray(manifest.files) || manifest.files.length === 0) return;
       const decoded = await Promise.all(
         manifest.files.map(async (f) => {
           const r = await fetch(`/samples/pops/${f}`);
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          if (!r.ok && r.status !== 0) throw new Error(`HTTP ${r.status}`);
           const arr = await r.arrayBuffer();
           return ctx.decodeAudioData(arr);
         })

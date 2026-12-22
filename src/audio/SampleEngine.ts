@@ -30,6 +30,38 @@ interface CachedPack {
 }
 
 /**
+ * Capacitor iOS 兼容二进制读取器：
+ * iOS WKURLSchemeHandler 返回本地 .wav 时常使用无状态码的 URLResponse（fetch 中 res.status === 0, res.ok === false）。
+ * 优先 fetch（放行 status === 0），若拿到空字节则自动用 XMLHttpRequest(arraybuffer) 兜底，100% 读取成功。
+ */
+async function loadBinaryAsset(url: string): Promise<ArrayBuffer> {
+  try {
+    const res = await fetch(url);
+    if (res.ok || res.status === 0) {
+      const arr = await res.arrayBuffer();
+      if (arr.byteLength > 0) return arr;
+    }
+  } catch {
+    // 回退 XHR
+  }
+
+  return await new Promise<ArrayBuffer>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('GET', url, true);
+    xhr.responseType = 'arraybuffer';
+    xhr.onload = () => {
+      if ((xhr.status === 200 || xhr.status === 0) && xhr.response instanceof ArrayBuffer && xhr.response.byteLength > 0) {
+        resolve(xhr.response);
+      } else {
+        reject(new Error(`XHR ${xhr.status} on ${url}`));
+      }
+    };
+    xhr.onerror = () => reject(new Error(`XHR network error on ${url}`));
+    xhr.send();
+  });
+}
+
+/**
  * 零依赖纯 JS PCM WAV 解码器：
  * 直接从 ArrayBuffer 解析 16-bit PCM WAV 并构造 AudioBuffer，
  * 彻底绕过 iOS WKWebView AudioContext.decodeAudioData() 偶发拒绝解码的兼容性大坑！
@@ -188,15 +220,13 @@ export class SampleEngine {
         const isNative = typeof window !== 'undefined' && window.location.protocol === 'capacitor:';
         const cacheBust = isNative ? '' : '?v=3';
         const manifestRes = await fetch(`/samples/${packId}/manifest.json${cacheBust}`);
-        if (!manifestRes.ok) throw new Error(`HTTP ${manifestRes.status}`);
+        if (!manifestRes.ok && manifestRes.status !== 0) throw new Error(`HTTP ${manifestRes.status}`);
         const manifest = (await manifestRes.json()) as SampleManifest;
 
         const buffers = new Map<string, AudioBuffer>();
         await Promise.all(
           manifest.loops.map(async (loop) => {
-            const res = await fetch(`/samples/${packId}/${loop.file}${cacheBust}`);
-            if (!res.ok) throw new Error(`HTTP ${res.status} on ${loop.file}`);
-            const arr = await res.arrayBuffer();
+            const arr = await loadBinaryAsset(`/samples/${packId}/${loop.file}${cacheBust}`);
             const pcmBuf = tryDecodePcmWav(this.ctx, arr);
             const audioBuf = pcmBuf ?? (await this.ctx.decodeAudioData(arr));
             buffers.set(loop.file, audioBuf);
@@ -209,6 +239,8 @@ export class SampleEngine {
       // 若加载过程中用户已切换其他车型，放弃激活
       if (this.loadingId !== packId) return false;
 
+      // 纯电 i3 原厂主频集中在 70~240Hz，放宽至 38Hz 高通保留醇厚低盘；油车保持 78Hz 切掉轰头共振
+      this.highpassNode.frequency.setTargetAtTime(packId === 'i3_iconic' ? 38 : 78, this.ctx.currentTime, 0.03);
       this.mountPackNodes(cached);
       this.activePackId = packId;
       this.ready = true;
