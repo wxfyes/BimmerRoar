@@ -29,6 +29,65 @@ interface CachedPack {
   buffers: Map<string, AudioBuffer>;
 }
 
+/**
+ * 零依赖纯 JS PCM WAV 解码器：
+ * 直接从 ArrayBuffer 解析 16-bit PCM WAV 并构造 AudioBuffer，
+ * 彻底绕过 iOS WKWebView AudioContext.decodeAudioData() 偶发拒绝解码的兼容性大坑！
+ */
+function tryDecodePcmWav(ctx: AudioContext, arr: ArrayBuffer): AudioBuffer | null {
+  if (arr.byteLength < 44) return null;
+  const view = new DataView(arr);
+  const tag = (off: number) =>
+    String.fromCharCode(view.getUint8(off), view.getUint8(off + 1), view.getUint8(off + 2), view.getUint8(off + 3));
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
+
+  let off = 12;
+  let audioFormat = 0;
+  let numChannels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let dataOffset = -1;
+  let dataLength = 0;
+
+  while (off + 8 <= arr.byteLength) {
+    const id = tag(off);
+    const size = view.getUint32(off + 4, true);
+    if (id === 'fmt ' && off + 8 + 16 <= arr.byteLength) {
+      audioFormat = view.getUint16(off + 8, true);
+      numChannels = view.getUint16(off + 10, true);
+      sampleRate = view.getUint32(off + 12, true);
+      bitsPerSample = view.getUint16(off + 22, true);
+    } else if (id === 'data') {
+      dataOffset = off + 8;
+      dataLength = Math.min(size, arr.byteLength - dataOffset);
+      break;
+    }
+    off += 8 + size + (size & 1);
+  }
+
+  if (audioFormat !== 1 || bitsPerSample !== 16 || numChannels < 1 || numChannels > 2 || sampleRate < 8000 || dataOffset < 0) {
+    return null;
+  }
+
+  const bytesPerFrame = numChannels * 2;
+  const frameCount = Math.floor(dataLength / bytesPerFrame);
+  if (frameCount <= 0) return null;
+
+  const audioBuf = ctx.createBuffer(numChannels, frameCount, sampleRate);
+  const channels: Float32Array[] = [];
+  for (let ch = 0; ch < numChannels; ch++) {
+    channels.push(audioBuf.getChannelData(ch));
+  }
+  let p = dataOffset;
+  for (let i = 0; i < frameCount; i++) {
+    for (let ch = 0; ch < numChannels; ch++) {
+      channels[ch][i] = view.getInt16(p, true) / 32768;
+      p += 2;
+    }
+  }
+  return audioBuf;
+}
+
 export class SampleEngine {
   private ctx: AudioContext;
   private outputNode: GainNode;
@@ -138,7 +197,8 @@ export class SampleEngine {
             const res = await fetch(`/samples/${packId}/${loop.file}${cacheBust}`);
             if (!res.ok) throw new Error(`HTTP ${res.status} on ${loop.file}`);
             const arr = await res.arrayBuffer();
-            const audioBuf = await this.ctx.decodeAudioData(arr);
+            const pcmBuf = tryDecodePcmWav(this.ctx, arr);
+            const audioBuf = pcmBuf ?? (await this.ctx.decodeAudioData(arr));
             buffers.set(loop.file, audioBuf);
           })
         );
@@ -154,10 +214,11 @@ export class SampleEngine {
       this.ready = true;
       this.onStatusChange?.(null);
       return true;
-    } catch {
+    } catch (err) {
       if (this.loadingId === packId) {
         this.ready = false;
-        this.onStatusChange?.(null);
+        const msg = err instanceof Error ? err.message : String(err);
+        this.onStatusChange?.(`采样加载失败: ${msg}`);
       }
       return false;
     }
