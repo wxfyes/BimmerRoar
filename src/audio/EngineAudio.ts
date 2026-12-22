@@ -559,7 +559,8 @@ export class EngineAudio {
 
     if (ctx.audioWorklet) {
       try {
-        await ctx.audioWorklet.addModule('/worklets/engine-processor.js?v=3');
+        const workletUrl = isNativeIosApp() ? '/worklets/engine-processor.js' : '/worklets/engine-processor.js?v=3';
+        await ctx.audioWorklet.addModule(workletUrl);
         this.workletNode = new AudioWorkletNode(ctx, 'engine-processor', {
           numberOfInputs: 0,
           numberOfOutputs: 1,
@@ -1119,10 +1120,15 @@ export class EngineAudio {
             ? { vol: 1.24, cut: 1.38, sub: 1.28, cruiseCalmMax: 0.08, jetEnergy: 1.28, jetAir: 1.35 }
             : { vol: 1.05, cut: 1.12, sub: 1.08, cruiseCalmMax: 0.45, jetEnergy: 1.05, jetAir: 1.05 };
 
-    // 真实座舱静止怠速状态：停车静止（抗 GPS 微漂移）且未踩油门时自动收阀静音/极轻怠速，踩油门 0.04s 瞬时爆发
-    const isAtIdle = speedKmh < 2.2 && loadInput < 0.16 && this.starterFlareTimer <= 0;
+    // 真实座舱静止怠速状态：
+    // - 纯电车型 (bmw-i3-iconic / ev-jet)：严格遵循真电车物理铁律——只要车速 < 2.5 km/h（车轮未真正转动），强制 100% 绝对静音！
+    // - 燃油车型：停车静止（< 2.2 km/h）且未踩油门时自动收阀极轻怠速，踩油门 0.04s 瞬时爆发
+    const isPureEv = p.kind === 'ev-jet' || p.id === 'bmw-i3-iconic';
+    const isAtIdle = isPureEv
+      ? speedKmh < 2.5
+      : speedKmh < 2.2 && loadInput < 0.16 && this.starterFlareTimer <= 0;
     const targetIdleCalm = isAtIdle ? 1 : 0;
-    const idleTau = targetIdleCalm > this.idleCalm ? 0.38 : 0.04;
+    const idleTau = isPureEv ? (targetIdleCalm > this.idleCalm ? 0.14 : 0.05) : targetIdleCalm > this.idleCalm ? 0.38 : 0.04;
     this.idleCalm += (targetIdleCalm - this.idleCalm) * (1 - Math.exp(-dt / idleTau));
 
     // 松油滑行瞬时收音包络：一松脚 0.16s 内干脆收轻；降档补油或再踩油门 0.025s 瞬间爆发
@@ -1213,12 +1219,11 @@ export class EngineAudio {
         Math.min(1, (rpmInput - p.idleRpm) / Math.max(1000, p.redlineRpm - p.idleRpm))
       );
 
-      // 纯电静止彻底 0 声音（抗 GPS 原地漂移），车轮起步或明确踩电门再丝滑淡入
+      // 纯电静止彻底 0 声音（车轮未转绝不发声），车速超过 2.5 km/h 才丝滑淡入
       const activeMotion =
-        this.idleCalm > 0.98
+        speedKmh < 2.5 || this.idleCalm > 0.96
           ? 0
-          : (1 - this.idleCalm) *
-            Math.max(0, Math.min(1, Math.max(0, speedKmh - 1.5) / 6 + Math.max(0, loadInput - 0.12) * 1.45));
+          : (1 - this.idleCalm) * Math.max(0, Math.min(1, (speedKmh - 2.5) / 8 + Math.max(0, loadInput - 0.1) * 0.6));
       const thrust = Math.max(speedNorm * 0.72, rpmNorm * 0.85);
       const toneScale = Math.pow(2, cfg.tone * 0.35);
 
@@ -1374,28 +1379,23 @@ export class EngineAudio {
       );
       const sampleCutoff = Math.max(460, baseSampleCutoff * idleCutMul * coastCutMul);
 
-      // 纯电 BMW i3 原厂声浪静止时 100% 绝对静音，起步后丝滑淡入，松电门滑行迅速收敛
-      const i3MotionEnv =
-        isI3Ev
-          ? this.idleCalm > 0.98
-            ? 0.0001
-            : Math.max(
-                0.0001,
-                (1 - this.idleCalm) *
-                  Math.min(1, Math.max(0, speedKmh - 1.5) / 10 + Math.max(0, load - 0.12) * 1.45)
-              )
-          : 1;
-      const sampleLevel =
-        isI3Ev && this.idleCalm > 0.98
-          ? 0.0001
-          : s.gain *
-            0.7 *
-            valveLevelScale *
-            coastLevelMul *
-            (isI3Ev
-              ? i3MotionEnv * (0.34 + 0.36 * rpmNorm + 0.48 * load)
-              : idleLevelMul * (0.4 + 0.28 * rpmNorm + 0.38 * load)) *
-            (0.75 + 0.28 * cfg.intensity);
+      // 纯电 BMW i3 原厂声浪：车速 < 2.5 km/h 绝对 0 声音（真电车物理铁律），车轮真正转动后从 2.5→12 km/h 丝滑淡入
+      const i3Silent = isI3Ev && (speedKmh < 2.5 || this.idleCalm > 0.95);
+      const i3MotionEnv = isI3Ev
+        ? i3Silent
+          ? 0
+          : (1 - this.idleCalm) * Math.min(1, Math.max(0, (speedKmh - 2.5) / 9.5))
+        : 1;
+      const sampleLevel = i3Silent
+        ? 0
+        : s.gain *
+          0.7 *
+          valveLevelScale *
+          coastLevelMul *
+          (isI3Ev
+            ? i3MotionEnv * (0.34 + 0.36 * rpmNorm + 0.48 * load)
+            : idleLevelMul * (0.4 + 0.28 * rpmNorm + 0.38 * load)) *
+          (0.75 + 0.28 * cfg.intensity);
       // 默认 subBass=0.2 时低频平直紧致不轰头；收油反拖时叠加轻微有机排气管腔体滚筒起伏
       const overrunBodyPulse = isI3Ev ? 0 : Math.max(0, flutterSignal) * 5.2;
       const lowShelfDb = (cfg.subBass - 0.25) * 4.0 * Math.min(1.0, modeSpec.sub) + overrunBodyPulse;
@@ -1415,8 +1415,21 @@ export class EngineAudio {
     // =========================================================================
     // 模式 C：燃油物理逐缸建模引擎 (无外部采样或采样加载过渡中)
     // =========================================================================
-    this.sampleEngine?.update(rpmInput, loadInput, overrun, 0.0001, 2000, 0);
+    this.sampleEngine?.update(rpmInput, loadInput, overrun, 0, 2000, 0);
     this.jetMasterBus?.gain.setTargetAtTime(0.0001, now, 0.04);
+
+    // 严禁纯电 BMW i3 原厂声浪在采样加载过渡或失败时退化去播 6 缸燃油物理嗡嗡声！
+    if (p.id === 'bmw-i3-iconic') {
+      this.engineLevel?.gain.setTargetAtTime(0.0001, now, 0.02);
+      this.subGain?.gain.setTargetAtTime(0.0001, now, 0.02);
+      this.intakeGain?.gain.setTargetAtTime(0.0001, now, 0.02);
+      this.turboGain?.gain.setTargetAtTime(0.0001, now, 0.02);
+      this.scGain?.gain.setTargetAtTime(0.0001, now, 0.02);
+      if (this.workletNode) {
+        this.workletNode.parameters.get('rpm')?.setTargetAtTime(0, now, 0.02);
+      }
+      return { bovFired: false };
+    }
 
     let rpm = rpmInput;
     let load = loadInput;

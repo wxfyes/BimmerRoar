@@ -125,7 +125,9 @@ export class SampleEngine {
       let cached = this.cache.get(packId);
       if (!cached) {
         this.onStatusChange?.(`正在加载 ${packId.toUpperCase()} 实车原录采样…`);
-        const cacheBust = '?v=2';
+        // 原生 iOS/Android Capacitor 本地包不附加 query string，彻底避免 WKURLSchemeHandler 路径匹配失败
+        const isNative = typeof window !== 'undefined' && window.location.protocol === 'capacitor:';
+        const cacheBust = isNative ? '' : '?v=3';
         const manifestRes = await fetch(`/samples/${packId}/manifest.json${cacheBust}`);
         if (!manifestRes.ok) throw new Error(`HTTP ${manifestRes.status}`);
         const manifest = (await manifestRes.json()) as SampleManifest;
@@ -280,7 +282,9 @@ export class SampleEngine {
     this.presenceEQ.gain.setTargetAtTime(overrun ? -2.8 : 1.8, now, 0.045);
     this.bodyEQ.gain.setTargetAtTime(Math.max(-3.0, Math.min(3.5, lowShelfDb)), now, 0.035);
     this.filterNode.frequency.setTargetAtTime(Math.max(420, Math.min(8800, cutoffHz)), now, 0.03);
-    this.outputNode.gain.setTargetAtTime(Math.max(0.0001, Math.min(0.76, masterLevel)), now, 0.025);
+    // 极低音量时直接真静音归 0（彻底消除 0 码静止残留底噪）
+    const outGain = masterLevel <= 0.0005 ? 0 : Math.min(0.76, masterLevel);
+    this.outputNode.gain.setTargetAtTime(outGain, now, outGain === 0 ? 0.02 : 0.025);
   }
 
   public dispose(): void {

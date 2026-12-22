@@ -236,16 +236,22 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       stale = true;
     }
 
-    // 手机 60Hz 加速度计双向瞬态补偿：踩电门立即拉升，踩刹车立即协同跟进减速降档
+    // 手机 60Hz 加速度计双向瞬态补偿：
+    // 关键保护：车速静止为 0 码（lastSpeed < 0.45 m/s）时，屏蔽手抖/支架轻微震动，
+    // 只有明显真起步加速度 (>1.4 m/s²) 或车已动起来后才启用惯导补偿，杜绝 0 码原地误发声！
     if (this.motionEnabled && this.motionBound && this.imuAccelBoost > 0.18) {
-      if (effectiveAccel >= -0.25) {
+      const isVehicleMoving = this.lastSpeed >= 0.45;
+      if (effectiveAccel >= -0.25 && (isVehicleMoving || this.imuAccelBoost > 1.45)) {
         effectiveAccel = Math.min(8.0, Math.max(effectiveAccel, 0) + this.imuAccelBoost * 0.72);
       } else if (this.lastSpeed > 2.5 && this.imuAccelBoost > 0.35) {
         effectiveAccel = Math.max(-8.5, effectiveAccel - this.imuAccelBoost * 0.55);
       }
     }
 
-    const predSpeed = Math.max(0, this.lastSpeed + effectiveAccel * Math.min(elapsed, 0.95));
+    const predSpeed =
+      this.lastSpeed < 0.45 && this.imuAccelBoost <= 1.45
+        ? 0
+        : Math.max(0, this.lastSpeed + effectiveAccel * Math.min(elapsed, 0.95));
     // 减速平滑时间收紧到 0.065s，彻底消除减速降档拖沓迟滞
     const speedTau = predSpeed > this.smoothSpeed ? 0.075 : 0.065;
     this.smoothSpeed += (predSpeed - this.smoothSpeed) * (1 - Math.exp(-dt / speedTau));
