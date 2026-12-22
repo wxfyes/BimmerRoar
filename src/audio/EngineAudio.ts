@@ -354,6 +354,12 @@ export class EngineAudio {
   private idleStillTimer = 0;
   private idleCalm = 1; // 0 = 行驶/踩油门全开, 1 = 原地静止怠速收阀（纯电绝对静音，油车极轻几乎听不到）
   private coastCalm = 0; // 0 = 给油/降档补油全开, 1 = 松油滑行瞬时收轻（消除 100→50 码飞机降落长鸣）
+  private wasOverrun = false;
+  private liftOffTimer = 0; // 松油瞬间节气门关闭泄压瞬态计时
+  private flutterP1 = 0;
+  private flutterP2 = 0;
+  private flutterP3 = 0;
+  private flutterSlow = 0;
   private cruiseTimer = 0; // 定速巡航持续计时（用于自动关闭排气阀门/电车温柔退隐）
   private cruiseCalm = 0; // 0 = 激进开阀, 1 = 平稳巡航收阀
   private lopePhase = 0;
@@ -553,7 +559,7 @@ export class EngineAudio {
 
     if (ctx.audioWorklet) {
       try {
-        await ctx.audioWorklet.addModule('/worklets/engine-processor.js');
+        await ctx.audioWorklet.addModule('/worklets/engine-processor.js?v=3');
         this.workletNode = new AudioWorkletNode(ctx, 'engine-processor', {
           numberOfInputs: 0,
           numberOfOutputs: 1,
@@ -1119,10 +1125,47 @@ export class EngineAudio {
     const idleTau = targetIdleCalm > this.idleCalm ? 0.38 : 0.04;
     this.idleCalm += (targetIdleCalm - this.idleCalm) * (1 - Math.exp(-dt / idleTau));
 
-    // 松油滑行瞬时收音包络：一松脚 0.18s 内干脆收轻，消除 100→50 码飞机降落长鸣；降档补油或再踩油门 0.025s 瞬间爆发
+    // 松油滑行瞬时收音包络：一松脚 0.16s 内干脆收轻；降档补油或再踩油门 0.025s 瞬间爆发
     const targetCoastCalm = overrun ? 1 : 0;
-    const coastTau = targetCoastCalm > this.coastCalm ? 0.18 : 0.025;
+    const coastTau = targetCoastCalm > this.coastCalm ? 0.16 : 0.025;
     this.coastCalm += (targetCoastCalm - this.coastCalm) * (1 - Math.exp(-dt / coastTau));
+
+    // 松油瞬间节气门关闭泄压 + 有机非周期排气管反拖“咕噜”呼吸脉动（彻底打破拉平采样死板直线感）
+    if (overrun && !this.wasOverrun && this.lastLoad > 0.22) {
+      this.liftOffTimer = 0.34;
+    } else if (!overrun) {
+      this.liftOffTimer = 0;
+    } else {
+      this.liftOffTimer = Math.max(0, this.liftOffTimer - dt);
+    }
+    this.wasOverrun = overrun;
+
+    const rpmRatioForFlutter = Math.max(0.5, Math.min(1.6, rpmInput / 3200));
+    this.flutterP1 += dt * (6.1 * rpmRatioForFlutter) * Math.PI * 2;
+    this.flutterP2 += dt * (10.7 * rpmRatioForFlutter) * Math.PI * 2;
+    this.flutterP3 += dt * (16.9 * rpmRatioForFlutter) * Math.PI * 2;
+    this.flutterSlow += dt * 1.85 * Math.PI * 2;
+
+    const organicWave =
+      0.46 * Math.sin(this.flutterP1) +
+      0.34 * Math.sin(this.flutterP2 + 1.1) +
+      0.2 * Math.sin(this.flutterP3 + 2.3);
+    const slowEnvelope = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(this.flutterSlow));
+    // 随转速衰减的有机反拖脉动（高转强、低转温柔，绝不变成机械颤音）
+    const overrunRpmFactor = Math.max(0, Math.min(1, (rpmInput - p.idleRpm * 1.35) / 2600));
+    const flutterDepth =
+      p.kind === 'ev-jet' || p.id === 'bmw-i3-iconic'
+        ? 0
+        : driveMode === 'track'
+          ? 0.34
+          : driveMode === 'sport'
+            ? 0.26
+            : driveMode === 'comfort'
+              ? 0.12
+              : 0.06;
+    const flutterSignal = this.coastCalm * overrunRpmFactor * slowEnvelope * organicWave * flutterDepth;
+    // 松油最初 0.34s 的节气门关闭“呼—沉”泄压感（先微抬呼气再深沉跌落）
+    const liftOffWave = this.liftOffTimer > 0 ? Math.sin((this.liftOffTimer / 0.34) * Math.PI) : 0;
 
     // 随车速音量补偿（仅在给油行驶时生效，松油滑行时自动收回 0dB 绝不放大滑行底噪）
     let speedDb = 0;
@@ -1311,13 +1354,17 @@ export class EngineAudio {
       const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.28);
       const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.34);
 
-      // 真实座舱静止收阀 + 松油滑行瞬时收轻（100→50 码滑行清爽克制，降档补油 0.025s 瞬间响亮爆发）
+      // 真实座舱静止收阀 + 松油滑行瞬时收轻 + 有机排气管反拖“咕噜”呼吸脉动
       const idleLevelMul = 1 - this.idleCalm * 0.82;
       const idleCutMul = 1 - this.idleCalm * 0.72;
-      const coastLevelMul = p.id === 'bmw-i3-iconic' ? 1 - this.coastCalm * 0.84 : 1 - this.coastCalm * 0.68;
-      const coastCutMul = 1 - this.coastCalm * 0.58;
+      const isI3Ev = p.id === 'bmw-i3-iconic';
+      // 纯电 i3 松电门保留 ~42% 温柔低沉的原厂动能回收滑行余韵（静止才 100% 静音）；
+      // 燃油超跑收油瞬时跌落至沉稳克制的真气缸反拖余音（降 65%）
+      const coastBaseLevel = isI3Ev ? 1 - this.coastCalm * 0.58 : 1 - this.coastCalm * 0.65;
+      const coastLevelMul = Math.max(0.06, coastBaseLevel * (1 + flutterSignal) * (1 - liftOffWave * 0.18));
+      // 油车收油时节气门关闭：将高频迅速收暗至温暖低沉的 680~1250 Hz，只留真气缸脉冲颗粒，毫无飞机尖啸
+      const coastCutMul = Math.max(0.2, (1 - this.coastCalm * 0.72) * (1 + flutterSignal * 1.1 - liftOffWave * 0.22));
 
-      // 放宽实车采样高频带宽至 8.8kHz，保留真车发动机清澈机械声与金属排气质感；静止/滑行时收暗去长鸣杂音
       const baseSampleCutoff = Math.min(
         8800,
         Math.max(
@@ -1325,11 +1372,11 @@ export class EngineAudio {
           (2600 + 5400 * (0.4 + 0.6 * load) * (0.45 + 0.55 * rpmNorm)) * toneScale * valveCutoffScale
         )
       );
-      const sampleCutoff = Math.max(560, baseSampleCutoff * idleCutMul * coastCutMul);
+      const sampleCutoff = Math.max(460, baseSampleCutoff * idleCutMul * coastCutMul);
 
       // 纯电 BMW i3 原厂声浪静止时 100% 绝对静音，起步后丝滑淡入，松电门滑行迅速收敛
       const i3MotionEnv =
-        p.id === 'bmw-i3-iconic'
+        isI3Ev
           ? this.idleCalm > 0.98
             ? 0.0001
             : Math.max(
@@ -1339,20 +1386,23 @@ export class EngineAudio {
               )
           : 1;
       const sampleLevel =
-        p.id === 'bmw-i3-iconic' && this.idleCalm > 0.98
+        isI3Ev && this.idleCalm > 0.98
           ? 0.0001
           : s.gain *
             0.7 *
             valveLevelScale *
             coastLevelMul *
-            (p.id === 'bmw-i3-iconic'
+            (isI3Ev
               ? i3MotionEnv * (0.34 + 0.36 * rpmNorm + 0.48 * load)
               : idleLevelMul * (0.4 + 0.28 * rpmNorm + 0.38 * load)) *
             (0.75 + 0.28 * cfg.intensity);
-      // 默认 subBass=0.2 时低频平直紧致不轰头，用户想加低音时才柔和提升
-      const lowShelfDb = (cfg.subBass - 0.25) * 4.0 * Math.min(1.0, modeSpec.sub);
+      // 默认 subBass=0.2 时低频平直紧致不轰头；收油反拖时叠加轻微有机排气管腔体滚筒起伏
+      const overrunBodyPulse = isI3Ev ? 0 : Math.max(0, flutterSignal) * 5.2;
+      const lowShelfDb = (cfg.subBass - 0.25) * 4.0 * Math.min(1.0, modeSpec.sub) + overrunBodyPulse;
 
-      this.sampleEngine.update(rpm, load, overrun, sampleLevel, sampleCutoff, lowShelfDb);
+      // 收油时极轻微的排气气柱音高微呼吸（±0.8%），彻底消灭定频拉平采样的死板电子感
+      const sampleRpm = isI3Ev ? rpm : rpm * (1 + flutterSignal * 0.025);
+      this.sampleEngine.update(sampleRpm, load, overrun, sampleLevel, sampleCutoff, lowShelfDb);
 
       // 彻底关闭真车采样模式的人工正弦次低音波，杜绝宝马座椅低音炮产生“飞机嗡嗡”车厢共振！
       this.subGain?.gain.setTargetAtTime(0.0001, now, 0.03);
@@ -1421,16 +1471,21 @@ export class EngineAudio {
       this.workletNode.parameters.get('overrun')?.setTargetAtTime(overrun ? 1 : 0, now, 0.02);
     }
 
-    // 2. 谐波振荡器
+    // 2. 谐波振荡器（关键：收油滑行时彻底压低连续死板振荡器，让真实气缸反拖脉冲主导，杜绝“飞机长鸣”）
     const baseFreq = Math.max(4, rpm / 120);
     this.oscA?.frequency.setTargetAtTime(baseFreq, now, 0.015);
     this.oscB?.frequency.setTargetAtTime(baseFreq * 1.004, now, 0.015);
+    const baseOscMix = this.workletReady ? 0.24 : 0.98;
+    const coastOscMix = this.workletReady ? baseOscMix * (1 - this.coastCalm * 0.92) : baseOscMix * (1 - this.coastCalm * 0.55);
+    this.oscMix?.gain.setTargetAtTime(Math.max(0.01, coastOscMix), now, 0.035);
+    // 收油时同步压低混响湿声，让反拖颗粒感紧致干脆不糊成机舱嗡嗡声
+    this.wetGain?.gain.setTargetAtTime(s.exhaustIR.wet * (1 - this.coastCalm * 0.62), now, 0.04);
 
-    // 3. 给油/收油低通截止（叠加驾驶模式阀门 + 巡航收阀 + 原地静止收阀 + 松油滑行瞬时收轻）
+    // 3. 给油/收油低通截止（叠加驾驶模式阀门 + 巡航收阀 + 原地静止收阀 + 松油有机反拖呼吸）
     const idleLevelMul = 1 - this.idleCalm * 0.84;
     const idleCutMul = 1 - this.idleCalm * 0.65;
-    const coastLevelMul = 1 - this.coastCalm * 0.72;
-    const coastCutMul = 1 - this.coastCalm * 0.55;
+    const coastLevelMul = Math.max(0.12, (1 - this.coastCalm * 0.68) * (1 + flutterSignal) * (1 - liftOffWave * 0.16));
+    const coastCutMul = Math.max(0.3, (1 - this.coastCalm * 0.52) * (1 + flutterSignal * 1.15 - liftOffWave * 0.2));
     const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.4) * idleCutMul * coastCutMul;
     const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.38) * idleLevelMul * coastLevelMul;
     const toneScale = Math.pow(2, cfg.tone * 0.55);
@@ -1446,9 +1501,9 @@ export class EngineAudio {
       )
     );
     this.onExhaust?.frequency.setTargetAtTime(onCutoff, now, 0.025);
-    this.onExhaust?.Q.setTargetAtTime(s.resonance * (1 - this.cruiseCalm * 0.25), now, 0.04);
-    this.offExhaust?.frequency.setTargetAtTime(Math.max(160, onCutoff * 0.54), now, 0.03);
-    this.harshCutLP?.frequency.setTargetAtTime(Math.max(750, 5400 * toneScale * valveCutoffScale), now, 0.05);
+    this.onExhaust?.Q.setTargetAtTime(s.resonance * (1 - this.cruiseCalm * 0.25) * (1 - this.coastCalm * 0.35), now, 0.04);
+    this.offExhaust?.frequency.setTargetAtTime(Math.max(480, onCutoff * 0.72), now, 0.03);
+    this.harshCutLP?.frequency.setTargetAtTime(Math.max(950, 5400 * toneScale * valveCutoffScale), now, 0.05);
 
     const mix = overrun ? 0.14 : Math.max(0.24, Math.min(1, 0.34 + load * 0.66));
     this.onGain?.gain.setTargetAtTime(Math.sin((Math.PI / 2) * mix), now, 0.03);
@@ -1486,12 +1541,16 @@ export class EngineAudio {
       (1 + attackBoost * 0.55);
     this.engineLevel?.gain.setTargetAtTime(levelVal, now, 0.025);
 
-    // 6. 进气 / 涡轮 / 机增
+    // 6. 进气 / 涡轮 / 机增（收油时立刻静音纯正弦涡轮啸叫，彻底杜绝喷气机降落音）
     this.intakeFilter?.frequency.setTargetAtTime(Math.min(6200, Math.max(240, firingFreq * 4.5)), now, 0.03);
-    this.intakeGain?.gain.setTargetAtTime(s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.2, now, 0.03);
+    this.intakeGain?.gain.setTargetAtTime(s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.2 * (1 - this.coastCalm), now, 0.03);
 
     this.turboOsc?.frequency.setTargetAtTime(1700 + this.boost * 5800, now, 0.04);
-    this.turboGain?.gain.setTargetAtTime(s.turbo * this.boost * 0.05, now, 0.04);
+    this.turboGain?.gain.setTargetAtTime(
+      overrun ? 0.0001 : s.turbo * this.boost * 0.028 * (1 - this.coastCalm),
+      now,
+      0.03
+    );
 
     if (s.supercharger > 0) {
       const scFreq = Math.min(6200, Math.max(220, (rpm / 60) * 3.4 * 12));

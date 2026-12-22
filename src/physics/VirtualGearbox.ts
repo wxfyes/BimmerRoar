@@ -70,26 +70,23 @@ export class VirtualGearbox {
   }
 
   /**
-   * 城市实用等效主减速比：
-   * 超跑原厂 1 档多设计为 75~95 km/h（为刷 0-100 成绩），在市区开到 60 码才换 1 次档极其憋屈。
-   * 这里保留每款车真实的 6/7/8 档落差比例，统一将 1 档红线标定在城市黄金 40 km/h（纯电 i3 为 46 km/h），
-   * 让舒适模式 0-60 码干脆连换 3 档，运动/赛道模式节奏同样紧凑爽快。
+   * 渐进式城市+高速双适配齿比：
+   * - 1~3 档采用城市密齿（1 档红线 34 km/h），保证市区 0-60 码干脆连换档；
+   * - 4~8 档平滑展开回原厂高速宽齿，确保 100 km/h 巡航/滑行时高档转速自然落回真车 2300~2800 转，
+   *   彻底消除高速松油门仍卡在 5000+ 转高音尖嚎的问题。
    */
-  private getCityFinalDrive(): number {
+  private wheelRpmToEngineRpm(speedMs: number, gearIdx: number): number {
     const p = this.preset;
+    const wheelRpm = (speedMs / WHEEL_CIRCUMFERENCE_M) * 60;
+    const ratio = p.gearRatios[gearIdx] ?? 1;
     const firstGear = p.gearRatios[0] ?? 3.5;
     const targetFirstKmh = p.id === 'bmw-i3-iconic' ? 42 : 34;
-    const targetFirstMs = targetFirstKmh / 3.6;
-    const wheelRpmAtTarget = (targetFirstMs / WHEEL_CIRCUMFERENCE_M) * 60;
-    const cityFinal = p.redlineRpm / Math.max(1, wheelRpmAtTarget * firstGear);
-    // 确保不会把原本就更密的齿比变疏
-    return Math.max(p.finalDrive, cityFinal);
-  }
-
-  private wheelRpmToEngineRpm(speedMs: number, gearIdx: number): number {
-    const wheelRpm = (speedMs / WHEEL_CIRCUMFERENCE_M) * 60;
-    const ratio = this.preset.gearRatios[gearIdx] ?? 1;
-    return wheelRpm * ratio * this.getCityFinalDrive();
+    const wheelRpmAtTarget = (targetFirstKmh / 3.6 / WHEEL_CIRCUMFERENCE_M) * 60;
+    const cityFirstFinal = Math.max(p.finalDrive, p.redlineRpm / Math.max(1, wheelRpmAtTarget * firstGear));
+    const maxGear = Math.max(1, p.gearRatios.length - 1);
+    const t = clamp(gearIdx / maxGear, 0, 1);
+    const blendedFinal = cityFirstFinal * Math.pow(p.finalDrive / cityFirstFinal, Math.pow(t, 0.85));
+    return wheelRpm * ratio * blendedFinal;
   }
 
   private computeShiftThresholds(): [number, number] {
@@ -210,8 +207,23 @@ export class VirtualGearbox {
       // 极低速滑停（<8 km/h）直接干脆归回 1 档，不拖高档
       this.gear = 0;
     } else if (this.shiftCooldown <= 0 && speedMs > 1.5) {
+      // 舒适/节能模式松油滑行（非重刹）>0.42s 时自动顺滑进高巡航档卸转，还原真宝马 8AT 泄气滑行
+      const wantCoastUpshift =
+        !isSmoothEv &&
+        overrun &&
+        (this.mode === 'comfort' || this.mode === 'eco') &&
+        this.coastTimer > 0.42 &&
+        accel > -2.2 &&
+        this.gear < maxGear &&
+        this.wheelRpmToEngineRpm(speedMs, this.gear + 1) >= p.idleRpm * 1.48;
+
       const canUpshift = this.gear < maxGear && (this.holdUpTimer <= 0 || rawGearRpm > p.redlineRpm * 0.93);
-      if (canUpshift && rawGearRpm >= upRpm && !overrun) {
+      if (wantCoastUpshift) {
+        this.gear++;
+        this.shifting = 'up';
+        this.cutTimer = 0; // 滑行进高档无断油顿挫，丝滑卸转
+        this.shiftCooldown = 0.5;
+      } else if (canUpshift && rawGearRpm >= upRpm && !overrun) {
         this.gear++;
         this.shifting = isSmoothEv ? 'none' : 'up';
         // 燃油车升档干脆短断油，听出清晰的换挡节奏；纯电 i3 保持零断油丝滑阶梯
@@ -225,14 +237,19 @@ export class VirtualGearbox {
         const nextLowRpm = this.wheelRpmToEngineRpm(speedMs, this.gear - 1);
         // 贴合真车的减速/刹车降档门槛：刹车越猛越早干脆连降
         const brakeBias = overrun && accel < -1.8 ? 0.05 : 0;
+        // 舒适/节能模式自由滑行（非踩刹车）时，防止刚进高档就被滑行降档线顶回来，维持真车低转安静滑行
+        const isFreeCoastComfort =
+          (this.mode === 'comfort' || this.mode === 'eco') && overrun && accel > -1.8;
         const coastDownLimit =
           this.mode === 'track'
             ? p.redlineRpm * (0.56 + brakeBias)
             : this.mode === 'sport'
               ? p.redlineRpm * (0.46 + brakeBias)
-              : this.mode === 'eco'
-                ? p.redlineRpm * 0.26
-                : p.redlineRpm * (0.35 + brakeBias * 0.6);
+              : isFreeCoastComfort
+                ? p.idleRpm * 1.55
+                : this.mode === 'eco'
+                  ? p.redlineRpm * 0.26
+                  : p.redlineRpm * (0.35 + brakeBias * 0.6);
         const shouldDownshift =
           (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm);
         if (shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
@@ -282,14 +299,16 @@ export class VirtualGearbox {
       this.limiterPhase = 0;
     }
 
-    // 升档干脆落转 (0.030s)，降档干脆上冲补油 (0.025s)，平时丝滑跟脚 (0.048s)
+    // 升档干脆落转 (0.030s)，降档干脆上冲补油 (0.025s)，滑行卸转柔顺 (0.085s)，平时丝滑跟脚 (0.048s)
     const rpmTau = isSmoothEv
       ? 0.13
       : this.blipTimer > 0
         ? 0.025
         : this.cutTimer > 0
           ? 0.03
-          : 0.048;
+          : effectiveOverrun && this.shifting === 'up'
+            ? 0.085
+            : 0.048;
     this.rpm += (targetRpm - this.rpm) * (1 - Math.exp(-dt / rpmTau));
 
     // 5. 急收油回火上膛与连发触发

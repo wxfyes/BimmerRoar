@@ -7,7 +7,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'bmw-i3-iconic',
     name: 'BMW i3 原厂声浪',
-    subtitle: '原车 IconicSounds 6层实车提取 · 醇厚低沉+丝滑呼吸阶梯感',
+    subtitle: '宝马 i3 纯电原车 IconicSounds · 6层实车提取，醇厚低沉丝滑',
     badge: 'i3 原厂 · 实车原录',
     accent: '#00c2ff',
     kind: 'combustion',
@@ -54,7 +54,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'lambo-svj',
     name: 'Lamborghini Aventador SVJ',
-    subtitle: '6.5L 自然吸气 V12 · 14层真车实录给油/收油狂牛咆哮',
+    subtitle: '兰博基尼大牛 SVJ · 6.5L 自吸 V12，14层真车实录狂牛咆哮',
     badge: 'V12 NA · 实车原录',
     accent: '#ffb020',
     kind: 'combustion',
@@ -104,7 +104,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'porsche-gt3rs',
     name: 'Porsche 911 GT3 RS',
-    subtitle: '4.0L NA 水平对置六缸 · 14层真车实录 9000 转天籁',
+    subtitle: '保时捷 911 GT3 RS · 4.0L 自吸水平对置六缸，9000转天籁',
     badge: 'F6 NA · 实车原录',
     accent: '#ff3b4e',
     kind: 'combustion',
@@ -154,7 +154,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'mclaren-765lt',
     name: 'McLaren 765LT',
-    subtitle: '4.0T V8 + Novitec/Fi 排气 · 12层真车实录英伦超跑',
+    subtitle: '迈凯伦 765LT · 4.0T V8 实车原录，清脆高亢英伦超跑',
     badge: 'V8 TT · 实车原录',
     accent: '#ff6b35',
     kind: 'combustion',
@@ -204,7 +204,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'lambo-temerario',
     name: 'Lamborghini Temerario',
-    subtitle: 'Novitec 排气万转平面曲轴 V8 · 16层真车实录新款小牛',
+    subtitle: '兰博基尼新款小牛 Temerario · 万转平面曲轴 V8，16层实车原录',
     badge: 'V8 10000RPM · 原录',
     accent: '#facc15',
     kind: 'combustion',
@@ -254,7 +254,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'lambo-sto',
     name: 'Lamborghini Huracán STO',
-    subtitle: '5.2L 自然吸气 V10 + Fi 排气 · 真车实录经典小牛',
+    subtitle: '兰博基尼小牛 STO · 5.2L 自吸 V10，真车实录经典声浪',
     badge: 'V10 NA · 实车原录',
     accent: '#fb923c',
     kind: 'combustion',
@@ -304,7 +304,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'porsche-turbos',
     name: 'Porsche 911 Turbo S',
-    subtitle: '3.8T + Armytrix/Kline 排气 · 8层真车实录低沉涡轮',
+    subtitle: '保时捷 911 Turbo S · 3.8T 水平对置六缸，8层真车实录沉稳涡轮',
     badge: 'F6 TT · 实车原录',
     accent: '#38bdf8',
     kind: 'combustion',
@@ -353,12 +353,304 @@ export const CAR_PRESETS: CarPreset[] = [
   },
 
   // =========================================================================
-  // 宝马家族 + 纯电起飞 + 经典性能车（长排气管物理重塑，去摩托鼻音）
+  // 德系原厂民用性能车（纯净真实声浪 · 0 炸管 · 0 突突声 · 日常高级耐听）
+  // =========================================================================
+  {
+    id: 'bmw-m340i-b58',
+    name: '宝马 M340i (B58 直六)',
+    subtitle: '宝马 3 系直六性能轿车 · B58 3.0T 原厂丝滑绵密声浪，无炸管无突突',
+    badge: '原厂纯净 · 宝马 3.0T',
+    accent: '#38bdf8',
+    kind: 'combustion',
+    cylinders: 6,
+    idleRpm: 680,
+    redlineRpm: 6800,
+    gearRatios: [4.71, 3.14, 2.11, 1.67, 1.28, 1.0, 0.84, 0.67],
+    finalDrive: 2.81,
+    shiftTime: 0.08,
+    sound: {
+      rolloff: 1.22,
+      halfOrder: 0.28,
+      irregularity: 0.14,
+      seed: 340,
+      drive: 0.4,
+      cutoff: [420, 3550],
+      resonance: 0.92,
+      body: { freq: 124, gain: 3.6 },
+      throat: { freq: 245, gain: 3.2 },
+      subBassWeight: 0.65,
+      exhaustIR: { decay: 0.2, wet: 0.24, brightness: 0.34, pipeLength: 2.2 },
+      intake: 0.16,
+      turbo: 0.08,
+      blowOff: 0,
+      supercharger: 0,
+      pops: 0,
+      lope: 0.05,
+      gain: 1.04,
+      pulse: {
+        gains: [1, 0.95, 1, 0.95, 1, 0.95],
+        offsets: [0, 10, 0, 10, 0, 10],
+        roughness: 0.12,
+        width: 1.12,
+        noise: 0.1,
+        crackle: 0,
+        pipes: [
+          [2.15, 0.46],
+          [1.18, 0.3]
+        ],
+        direct: 0.56,
+        mech: 0.04
+      }
+    }
+  },
+  {
+    id: 'audi-rs3-i5',
+    name: '奥迪 RS3 (2.5T 五缸)',
+    subtitle: '奥迪 RS3 / TT RS 民用五缸钢炮 · EA855 2.5T 独特五缸韵律，原厂无炸管',
+    badge: '原厂纯净 · 奥迪五缸',
+    accent: '#f97316',
+    kind: 'combustion',
+    cylinders: 5,
+    idleRpm: 740,
+    redlineRpm: 7000,
+    gearRatios: [3.56, 2.53, 1.68, 1.02, 0.79, 0.76, 0.63],
+    finalDrive: 4.18,
+    shiftTime: 0.07,
+    sound: {
+      rolloff: 1.14,
+      halfOrder: 0.42,
+      irregularity: 0.22,
+      seed: 855,
+      drive: 0.44,
+      cutoff: [450, 3850],
+      resonance: 1.0,
+      body: { freq: 130, gain: 3.8 },
+      throat: { freq: 265, gain: 3.6 },
+      subBassWeight: 0.68,
+      exhaustIR: { decay: 0.2, wet: 0.25, brightness: 0.38, pipeLength: 2.1 },
+      intake: 0.2,
+      turbo: 0.1,
+      blowOff: 0,
+      supercharger: 0,
+      pops: 0,
+      lope: 0.08,
+      gain: 1.05,
+      pulse: {
+        gains: [1, 0.9, 0.96, 0.92, 0.98],
+        offsets: [0, 14, -8, 10, -6],
+        roughness: 0.16,
+        width: 1.08,
+        noise: 0.11,
+        crackle: 0,
+        pipes: [
+          [2.05, 0.48],
+          [1.12, 0.32]
+        ],
+        direct: 0.56,
+        mech: 0.05
+      }
+    }
+  },
+  {
+    id: 'audi-s4-v6',
+    name: '奥迪 S4 / RS4 (3.0T V6)',
+    subtitle: '奥迪 S4 / RS4 性能轿车与瓦罐 · EA839 3.0T V6 沉稳饱满原厂声，不吵不炸',
+    badge: '原厂纯净 · 奥迪 V6',
+    accent: '#e11d48',
+    kind: 'combustion',
+    cylinders: 6,
+    idleRpm: 700,
+    redlineRpm: 6700,
+    gearRatios: [4.71, 3.14, 2.11, 1.67, 1.28, 1.0, 0.84, 0.67],
+    finalDrive: 2.85,
+    shiftTime: 0.085,
+    sound: {
+      rolloff: 1.24,
+      halfOrder: 0.38,
+      irregularity: 0.2,
+      seed: 839,
+      drive: 0.42,
+      cutoff: [400, 3450],
+      resonance: 0.95,
+      body: { freq: 120, gain: 4.0 },
+      throat: { freq: 235, gain: 3.4 },
+      subBassWeight: 0.72,
+      exhaustIR: { decay: 0.22, wet: 0.26, brightness: 0.32, pipeLength: 2.28 },
+      intake: 0.16,
+      turbo: 0.08,
+      blowOff: 0,
+      supercharger: 0,
+      pops: 0,
+      lope: 0.07,
+      gain: 1.04,
+      pulse: {
+        gains: [1, 0.9, 1, 0.92, 0.98, 0.9],
+        offsets: [0, 18, -6, 16, -4, 18],
+        roughness: 0.15,
+        width: 1.15,
+        noise: 0.11,
+        crackle: 0,
+        pipes: [
+          [2.25, 0.48],
+          [1.22, 0.32]
+        ],
+        direct: 0.54,
+        mech: 0.04
+      }
+    }
+  },
+  {
+    id: 'benz-e53-i6',
+    name: '奔驰 AMG C43 / E53 (直六)',
+    subtitle: '奔驰民用直六性能轿车 · M256 3.0T 温润厚实原厂排气，优雅顺滑无炸管',
+    badge: '原厂纯净 · 奔驰直六',
+    accent: '#10b981',
+    kind: 'combustion',
+    cylinders: 6,
+    idleRpm: 660,
+    redlineRpm: 6600,
+    gearRatios: [5.35, 3.24, 2.25, 1.64, 1.21, 1.0, 0.86, 0.72, 0.6],
+    finalDrive: 3.07,
+    shiftTime: 0.09,
+    sound: {
+      rolloff: 1.28,
+      halfOrder: 0.32,
+      irregularity: 0.16,
+      seed: 256,
+      drive: 0.4,
+      cutoff: [390, 3300],
+      resonance: 0.9,
+      body: { freq: 116, gain: 4.1 },
+      throat: { freq: 222, gain: 3.4 },
+      subBassWeight: 0.74,
+      exhaustIR: { decay: 0.22, wet: 0.27, brightness: 0.3, pipeLength: 2.35 },
+      intake: 0.14,
+      turbo: 0.06,
+      blowOff: 0,
+      supercharger: 0,
+      pops: 0,
+      lope: 0.06,
+      gain: 1.05,
+      pulse: {
+        gains: [1, 0.94, 1, 0.94, 1, 0.94],
+        offsets: [0, 12, 0, 12, 0, 12],
+        roughness: 0.13,
+        width: 1.18,
+        noise: 0.1,
+        crackle: 0,
+        pipes: [
+          [2.32, 0.48],
+          [1.28, 0.32]
+        ],
+        direct: 0.54,
+        mech: 0.03
+      }
+    }
+  },
+  {
+    id: 'porsche-panamera-gts',
+    name: '保时捷 Panamera / 卡宴 GTS',
+    subtitle: '保时捷豪华四门/SUV 性能版 · 4.0T V8 沉稳高级原厂大排量低吼，无炸管',
+    badge: '原厂纯净 · 保时捷 V8',
+    accent: '#d97706',
+    kind: 'combustion',
+    cylinders: 8,
+    idleRpm: 650,
+    redlineRpm: 6800,
+    gearRatios: [4.71, 3.14, 2.11, 1.67, 1.28, 1.0, 0.84, 0.67],
+    finalDrive: 3.15,
+    shiftTime: 0.08,
+    sound: {
+      rolloff: 1.26,
+      halfOrder: 0.52,
+      irregularity: 0.24,
+      seed: 971,
+      drive: 0.46,
+      cutoff: [380, 3400],
+      resonance: 0.96,
+      body: { freq: 112, gain: 4.4 },
+      throat: { freq: 218, gain: 3.6 },
+      subBassWeight: 0.78,
+      exhaustIR: { decay: 0.24, wet: 0.28, brightness: 0.3, pipeLength: 2.42 },
+      intake: 0.16,
+      turbo: 0.06,
+      blowOff: 0,
+      supercharger: 0,
+      pops: 0,
+      lope: 0.1,
+      gain: 1.06,
+      pulse: {
+        gains: [1, 0.82, 1, 0.94, 0.82, 1, 0.86, 0.82],
+        offsets: [0, 5, -3, 3, -4, 3, 0, -2],
+        roughness: 0.17,
+        width: 1.18,
+        noise: 0.12,
+        crackle: 0,
+        pipes: [
+          [2.4, 0.5],
+          [1.32, 0.34]
+        ],
+        direct: 0.52,
+        mech: 0.04
+      }
+    }
+  },
+  {
+    id: 'vw-golf-r',
+    name: '大众高尔夫 R / 奥迪 S3',
+    subtitle: '大众 2.0T 四驱性能钢炮 · EA888 高功率四缸 + DSG 干脆换挡，干净无放炮',
+    badge: '原厂纯净 · 大众 2.0T',
+    accent: '#2563eb',
+    kind: 'combustion',
+    cylinders: 4,
+    idleRpm: 750,
+    redlineRpm: 6800,
+    gearRatios: [3.4, 2.25, 1.58, 1.18, 0.92, 0.74, 0.61],
+    finalDrive: 4.17,
+    shiftTime: 0.072,
+    sound: {
+      rolloff: 1.18,
+      halfOrder: 0.34,
+      irregularity: 0.18,
+      seed: 204,
+      drive: 0.42,
+      cutoff: [430, 3550],
+      resonance: 0.96,
+      body: { freq: 132, gain: 3.5 },
+      throat: { freq: 255, gain: 3.2 },
+      subBassWeight: 0.62,
+      exhaustIR: { decay: 0.19, wet: 0.24, brightness: 0.34, pipeLength: 2.08 },
+      intake: 0.18,
+      turbo: 0.1,
+      blowOff: 0,
+      supercharger: 0,
+      pops: 0,
+      lope: 0.06,
+      gain: 1.03,
+      pulse: {
+        gains: [1, 0.96, 1, 0.94],
+        offsets: [0, 4, -2, 5],
+        roughness: 0.14,
+        width: 1.1,
+        noise: 0.11,
+        crackle: 0,
+        pipes: [
+          [2.05, 0.46],
+          [1.12, 0.3]
+        ],
+        direct: 0.56,
+        mech: 0.04
+      }
+    }
+  },
+
+  // =========================================================================
+  // 宝马 M / 奔驰 AMG / 经典性能车（硬核赛道与改装排气风格）
   // =========================================================================
   {
     id: 'bmw-m4',
     name: 'BMW M4 Competition',
-    subtitle: 'S58 3.0T 双涡轮直六 · 长排气浑厚低吼+密集回火',
+    subtitle: '宝马 M4 雷霆版 · S58 3.0T 双涡轮直六，浑厚运动低吼',
     badge: 'I6 TT · 宝马 M',
     accent: '#00a8ff',
     kind: 'combustion',
@@ -406,7 +698,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'bmw-m5',
     name: 'BMW M5 CS',
-    subtitle: 'S63 4.4T 双涡轮 V8 · 西装暴徒深沉 V8 咆哮',
+    subtitle: '宝马 M5 CS 性能房车 · S63 4.4T 双涡轮 V8，西装暴徒深沉咆哮',
     badge: 'V8 TT · 宝马旗舰',
     accent: '#2c5aff',
     kind: 'combustion',
@@ -454,7 +746,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'amg-gt',
     name: 'Mercedes-AMG GT',
-    subtitle: 'M178 4.0T V8 · 煮水闷雷超低频+暴烈回火',
+    subtitle: '奔驰 AMG GT 跑车 · M178 4.0T V8，煮水闷雷低沉声浪',
     badge: 'V8 TT · 极度低沉',
     accent: '#00d68f',
     kind: 'combustion',
@@ -502,7 +794,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'ferrari-458',
     name: 'Ferrari 458 Italia',
-    subtitle: '4.5L 平面曲轴自然吸气 V8 · 9000转亚平宁歌剧',
+    subtitle: '法拉利 458 跑车 · 4.5L 平面曲轴自吸 V8，9000转高亢歌剧',
     badge: 'V8 NA · 意大利超跑',
     accent: '#ef4444',
     kind: 'combustion',
@@ -550,7 +842,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'fighter-jet',
     name: 'Jet Takeoff 宽体机起飞',
-    subtitle: '低沉喷口轰鸣 · 浑厚涡扇推背贴地起飞',
+    subtitle: '科幻宽体客机起飞音效 · 浑厚涡扇推背贴地起飞',
     badge: 'EV 喷气 · 低沉起飞',
     accent: '#a855f7',
     kind: 'ev-jet',
@@ -598,7 +890,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'dodge-hellcat',
     name: 'Dodge Challenger Hellcat',
-    subtitle: '6.2L 机械增压 V8 · 经典地狱猫机增尖啸+狂雷',
+    subtitle: '道奇挑战者地狱猫 · 6.2L 机械增压 V8，经典机增尖啸+美式肌肉雷鸣',
     badge: 'V8 SC · 地狱猫',
     accent: '#f43f5e',
     kind: 'combustion',
@@ -646,7 +938,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'nissan-gtr',
     name: 'Nissan GT-R R35',
-    subtitle: 'VR38DETT 3.8T V6 · 长管深沉涡轮+脆响泄压阀',
+    subtitle: '日产战神 GT-R R35 · 3.8T 双涡轮 V6，深沉涡轮+脆响泄压阀',
     badge: 'V6 TT · 泄压暴躁',
     accent: '#fb7185',
     kind: 'combustion',
@@ -694,7 +986,7 @@ export const CAR_PRESETS: CarPreset[] = [
   {
     id: 'golf-gti',
     name: 'VW Golf GTI',
-    subtitle: 'EA888 2.0T 四缸 · 浑厚改装中尾段+DSG 放炮',
+    subtitle: '大众高尔夫 GTI 改装版 · EA888 2.0T 四缸，运动中尾段排气',
     badge: 'I4 T · DSG 放炮',
     accent: '#f87171',
     kind: 'combustion',

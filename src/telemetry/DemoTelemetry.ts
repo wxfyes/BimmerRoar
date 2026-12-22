@@ -110,7 +110,8 @@ export class DemoTelemetry implements TelemetryProvider {
       }
     }
 
-    const drag = 0.22 + 0.00028 * this.speedMs * this.speedMs;
+    // 贴近真实带档发动机制动/宝马 i3 动能回收的滑行减速度（不再像无摩擦冰面滑半分钟）
+    const drag = 0.58 + 0.00045 * this.speedMs * this.speedMs;
     const drive = 7.4 * t * Math.max(0, 1 - this.speedMs / 82);
     const braking = 9.6 * b;
 

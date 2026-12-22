@@ -142,8 +142,11 @@ class EngineProcessor extends AudioWorkletProcessor {
           const cylGain = (gains[c % gains.length] || 1) * jitter;
 
           if (overrun > 0.5) {
-            if (this.nextRand() > 0.28) {
-              this.triggerPulse(cylGain * 0.28, baseTau * 1.25, this.noiseLevel * 0.5);
+            // 真实油车收油反拖：彻底去掉风洞白噪声，保留紧致清晰、带不规则强弱起伏的排气管“突-咕噜-突”气缸反拖颗粒感
+            const r = this.nextRand();
+            if (r > 0.34) {
+              const pulseWeight = r > 0.82 ? 0.58 : 0.24 + r * 0.22;
+              this.triggerPulse(cylGain * pulseWeight, baseTau * 0.86, 0.03);
             }
             if (this.popsEnabled && this.nextRand() < 0.075 * this.crackle) {
               const burstAmp = 1.55 + this.nextRand() * 1.15;
@@ -189,19 +192,22 @@ class EngineProcessor extends AudioWorkletProcessor {
       }
 
       let combSum = 0;
+      // 收油时大幅降低排气管梳状反馈（×0.56），彻底消除高反馈管腔共振造成的“喷气飞机长鸣”
+      const fbScale = overrun > 0.5 ? 0.56 : 1.0;
       for (let p = 0; p < pipeCount; p++) {
         const pipe = pipes[p];
         const delayed = pipe.buf[pipe.idx];
         // 更强低通阻尼 (0.48) 模拟真实厚壁不锈钢排气消音鼓
         pipe.lp = delayed * 0.52 + pipe.lp * 0.48;
-        pipe.buf[pipe.idx] = s + pipe.lp * pipe.fb;
+        pipe.buf[pipe.idx] = s + pipe.lp * pipe.fb * fbScale;
         pipe.idx = (pipe.idx + 1) % pipe.len;
         combSum += pipe.lp;
       }
       const mixed = direct * s + (pipeCount > 0 ? (combSum / pipeCount) * (1.18 - direct * 0.42) : 0);
 
-      // 排气筒温润低通整形 + 轻微非对称饱和（模拟排气声波非线性空气压缩）
-      this.warmLp += warmAlpha * (mixed - this.warmLp);
+      // 收油时保持稍高的脉冲清晰度，避免被低通糊成一条嗡嗡直线
+      const curWarmAlpha = overrun > 0.5 ? Math.min(0.42, warmAlpha + 0.08) : warmAlpha;
+      this.warmLp += curWarmAlpha * (mixed - this.warmLp);
       const shaped = Math.tanh(this.warmLp * 1.15);
 
       // 一阶 DC Blocker

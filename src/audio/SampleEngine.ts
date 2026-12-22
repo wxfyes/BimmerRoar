@@ -262,9 +262,11 @@ export class SampleEngine {
     let offMix = 0.0;
 
     if (hasOff) {
-      // 给油与收油双轨快速平滑过渡，既杜绝爆音又让降档补油响应干脆跟脚
-      const targetBlend = overrun ? 0.08 : Math.max(0.22, Math.min(1, 0.28 + load * 0.78));
-      this.smoothBlend += (targetBlend - this.smoothBlend) * 0.32;
+      // 开源 off_*.wav 含较多风洞/拉平单调嗡鸣（像飞机噪音），因此全程以真实充满气缸脉冲颗粒的 on_*.wav 为主轨：
+      // 给油时 96% on 轨，收油滑行时保持 85% on 轨（经暗化滤波还原真实引擎收油颗粒感）+ 仅 15% off 轨做极淡底色，
+      // 彻底消灭滑行“飞机降落长鸣”！
+      const targetBlend = overrun ? 0.78 : Math.max(0.86, Math.min(0.98, 0.86 + load * 0.12));
+      this.smoothBlend += (targetBlend - this.smoothBlend) * 0.28;
       onMix = Math.sin((this.smoothBlend * Math.PI) / 2);
       offMix = Math.cos((this.smoothBlend * Math.PI) / 2);
     }
@@ -274,9 +276,11 @@ export class SampleEngine {
       this.updateTrack(this.offLayers, rpm, offMix, now);
     }
 
-    this.bodyEQ.gain.setTargetAtTime(Math.max(-3.0, Math.min(2.5, lowShelfDb)), now, 0.05);
-    this.filterNode.frequency.setTargetAtTime(Math.max(520, Math.min(8800, cutoffHz)), now, 0.04);
-    this.outputNode.gain.setTargetAtTime(Math.max(0.0001, Math.min(0.76, masterLevel)), now, 0.035);
+    // 收油不燃烧时把 1.65kHz 金属爆发高频压低，凸显真油车收油后沉稳的发动机气缸反拖颗粒感
+    this.presenceEQ.gain.setTargetAtTime(overrun ? -2.8 : 1.8, now, 0.045);
+    this.bodyEQ.gain.setTargetAtTime(Math.max(-3.0, Math.min(3.5, lowShelfDb)), now, 0.035);
+    this.filterNode.frequency.setTargetAtTime(Math.max(420, Math.min(8800, cutoffHz)), now, 0.03);
+    this.outputNode.gain.setTargetAtTime(Math.max(0.0001, Math.min(0.76, masterLevel)), now, 0.025);
   }
 
   public dispose(): void {
