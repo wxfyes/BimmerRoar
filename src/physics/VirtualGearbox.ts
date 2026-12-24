@@ -155,17 +155,17 @@ export class VirtualGearbox {
     } else if (speedMs < 0.7 && accel < 0.45) {
       // 停车等红灯抗 GPS 微小漂移，锁定极低怠速负载
       targetLoad = 0.03;
-    } else if (accel <= -0.22) {
-      // 只要处于明确减速/刹车（哪怕低至 2.5 km/h 快刹停），坚决保持收油收声状态，
-      // 彻底修复日志 121.6s 实锤的“6→2 km/h 刹停瞬间误跳回 cruise 导致音量反弹飙高”Bug！
+    } else if (accel <= -0.35) {
+      // 明确收油/刹车（扣除 GPS ±0.25 m/s² 正常微抖死区；低至 2.5 km/h 快刹停也保持收声不反弹）
       targetLoad = 0;
       overrun = speedMs > 0.75;
-    } else if (accel > -0.18) {
+    } else if (accel > -0.25) {
       const cornerMul = isCornering ? 0.8 : 1.0;
       targetLoad = clamp((0.15 + 0.24 * Math.max(0, accel) * (0.58 + 0.85 * settings.intensity)) * cornerMul, 0.07, 1);
     } else {
-      targetLoad = 0.04;
-      overrun = speedMs > 1.8;
+      // -0.35 ~ -0.25 轻缓过渡区：维持柔和低负载，不突兀切收油乱降档
+      targetLoad = 0.06;
+      overrun = false;
     }
 
     const loadTau = targetLoad > this.load ? 0.045 : overrun ? 0.085 : 0.1;
@@ -267,22 +267,22 @@ export class VirtualGearbox {
         this.wheelRpmToEngineRpm(speedMs, this.gear + 1) >= p.idleRpm * 1.48;
 
       // 2) 全速域智能定速巡航升档（覆盖 40/60/80/90/110/120 km/h）：
-      //    只要稳住车速 > 1.2s（非赛道），像真宝马 ZF 8AT 一样逐级无顿挫升入高巡航档，把转速自然压回 ~1700-2200 转绝不卡高转直叫
+      //    稳速 > 1.3s 自动无顿挫升入高巡航档，但下限严格保护 >= 1.9×怠速（~1400-1550转），不硬塞进超低转拖档
       const cruiseTargetRpm =
         this.mode === 'eco'
-          ? p.idleRpm * 1.95
+          ? p.idleRpm * 2.1
           : this.mode === 'comfort'
-            ? p.idleRpm * 2.15
-            : p.idleRpm * 2.35;
+            ? p.idleRpm * 2.25
+            : p.idleRpm * 2.45;
       const nextUpRpm =
         this.gear < maxGear ? this.wheelRpmToEngineRpm(speedMs, this.gear + 1) : 0;
       const wantSteadyCruiseUpshift =
         !isSmoothEv &&
         this.mode !== 'track' &&
-        this.steadyCruiseTimer > 1.2 &&
+        this.steadyCruiseTimer > 1.3 &&
         this.gear < maxGear &&
         rawGearRpm > cruiseTargetRpm &&
-        nextUpRpm >= p.idleRpm * 1.45;
+        nextUpRpm >= p.idleRpm * 1.9;
 
       const canUpshift = this.gear < maxGear && (this.holdUpTimer <= 0 || rawGearRpm > p.redlineRpm * 0.93);
       if (wantCoastUpshift || wantSteadyCruiseUpshift) {
@@ -324,35 +324,46 @@ export class VirtualGearbox {
         }
       } else if (this.gear > 0) {
         const nextLowRpm = this.wheelRpmToEngineRpm(speedMs, this.gear - 1);
-        // 贴合真车的减速/刹车降档门槛：明显重刹时更积极连续降档
-        const brakeBias = isHeavyBrake ? 0.08 : overrun && accel < -1.4 ? 0.04 : 0;
-        const isFreeCoastComfort =
-          (this.mode === 'comfort' || this.mode === 'eco') && overrun && accel > -1.8;
+        // 严禁在 > 15 km/h 滑行时从 2 档强行砸进 1 档飙 6000+ 转（实车日志 110.8s 实锤 Bug 修复！）
+        const blockFirstGearDrop = this.gear === 1 && speedKmh > 15 && rawGearRpm > p.idleRpm * 1.5;
+
+        // 理性化滑行/刹车降档门槛：轻滑行不乱砸低档，只有真正踩刹车（accel <= -1.5）才积极连降
+        const isBrakeDown = overrun && accel <= -1.5;
         const coastDownLimit =
           this.mode === 'track'
-            ? p.redlineRpm * (0.56 + brakeBias)
+            ? p.redlineRpm * (isBrakeDown ? 0.48 : 0.36)
             : this.mode === 'sport'
-              ? p.redlineRpm * (0.46 + brakeBias)
-              : isFreeCoastComfort
-                ? p.idleRpm * 1.55
-                : this.mode === 'eco'
-                  ? p.redlineRpm * 0.26
-                  : p.redlineRpm * (0.35 + brakeBias * 0.6);
-        // 回归 v1.4.2 稳健降档逻辑（移除易乱触发补油轰鸣的 Kickdown 逻辑，严格遵守升档防抖锁）
+              ? p.redlineRpm * (isBrakeDown ? 0.36 : 0.28)
+              : isBrakeDown
+                ? p.redlineRpm * 0.3
+                : p.idleRpm * 1.55;
+
+        // 核心公理（彻底根治日志 73s~81s 的 6↔7 档每秒轰 52% 油门死循环！）：
+        // 只要处于稳态巡航（非加速、非刹车），降档门槛锁定为防拖档线 1.48×怠速，绝不用运动模式高降档线把巡航高档一巴掌拍下来！
+        const isCruisingLowLoad = !overrun && Math.abs(accel) < 0.45 && this.load < 0.32;
+        const activeDownRpm = isCruisingLowLoad ? p.idleRpm * 1.48 : downRpm;
+        const maxNextLowRpm = isBrakeDown ? p.redlineRpm * 0.76 : p.redlineRpm * 0.65;
+
         const shouldDownshift =
-          (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm);
-        const canDownshift = this.holdDownTimer <= 0 || rawGearRpm < p.idleRpm * 1.45;
-        if (canDownshift && shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
+          !blockFirstGearDrop &&
+          ((overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < activeDownRpm));
+        const canDownshift = this.holdDownTimer <= 0 || rawGearRpm < p.idleRpm * 1.38;
+        if (canDownshift && shouldDownshift && nextLowRpm < maxNextLowRpm) {
           this.gear--;
           this.shifting = isSmoothEv ? 'none' : 'down';
-          // 干脆利落的降档自动补油（补油幅度更自然衔接反拖声，不再突兀炸响）
-          this.blipTimer = isSmoothEv || this.mode === 'eco' ? 0 : 0.13;
-          this.holdUpTimer = 1.15;
-          this.shiftCooldown = isHeavyBrake ? 0.42 : 0.52;
-          if (!isSmoothEv && p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
+          // 只有在真减速刹车或明显踩油门需要降档时才给柔和补油；定速防拖档降档严禁轰 52% 油门！
+          const allowBlip =
+            !isSmoothEv &&
+            this.mode !== 'eco' &&
+            !isCruisingLowLoad &&
+            ((overrun && accel <= -1.0) || (!overrun && this.load > 0.36));
+          this.blipTimer = allowBlip ? 0.11 : 0;
+          this.holdUpTimer = 1.25;
+          this.shiftCooldown = isHeavyBrake ? 0.45 : 0.58;
+          if (allowBlip && p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
             this.pendingPops.push({
               delay: 0.16,
-              strength: this.mode === 'track' ? 0.82 : 0.68
+              strength: this.mode === 'track' ? 0.78 : 0.62
             });
           }
         }
