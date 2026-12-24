@@ -566,7 +566,7 @@ export const App: React.FC = () => {
       showToast('暂无录制数据，请先点「开始录制」开一段路');
       return;
     }
-    const header = `# BimmerRoar v1.5.5 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.6.0 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
