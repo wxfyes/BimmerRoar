@@ -19,43 +19,43 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     rpmWeight: 0.36,
     rpmExp: 1.0,
     loadWeight: 0.48,
-    cruiseAtten: 0.78,
+    cruiseAtten: 0.88,
     coastAtten: 0.42,
     highFreqScale: 0.95,
     subBassScale: 0.95,
     volScale: 1.0
   },
   'oem-clean': {
-    // 德系原厂纯净（M340i / RS3 / S4 / E53 / Panamera GTS / 高尔夫 R）：巡航彻底关阀几乎隐身
+    // 德系原厂纯净（M340i / RS3 / S4 / E53 / Panamera GTS / 高尔夫 R）：定速彻底关阀近乎静音
     baseVol: 0.28,
     rpmWeight: 0.34,
     rpmExp: 1.1,
     loadWeight: 0.44,
-    cruiseAtten: 0.88,
+    cruiseAtten: 0.93,
     coastAtten: 0.34,
     highFreqScale: 0.88,
     subBassScale: 0.85,
     volScale: 0.92
   },
   'turbo-perf': {
-    // 涡轮性能（M4 / M5 / X5 M / AMG GT / 765LT / 911 Turbo S / GT-R）：定速深度关阀退隐、踩油 0.05s 秒开阀爆发
+    // 涡轮性能（M4 / M5 / X5 M / M2 / AMG GT / 765LT / 911 Turbo S / GT-R）：定速 -20dB 极轻关阀、踩油 0.05s 秒开阀爆发
     baseVol: 0.36,
     rpmWeight: 0.36,
     rpmExp: 1.05,
     loadWeight: 0.42,
-    cruiseAtten: 0.82,
+    cruiseAtten: 0.91,
     coastAtten: 0.30,
     highFreqScale: 1.05,
     subBassScale: 1.05,
     volScale: 1.05
   },
   'na-highrev': {
-    // 自吸高转超跑（M3 E92 / M5 E60 / SVJ / GT3 RS / STO / 458）：定速彻底关阀不嘶吼、拉高转非线性爆发
+    // 自吸高转超跑（M3 E92 / M5 E60 / SVJ / GT3 RS / STO / 458）：定速彻底关阀极轻不嘶吼、拉高转非线性爆发
     baseVol: 0.28,
     rpmWeight: 0.52,
     rpmExp: 1.42,
     loadWeight: 0.34,
-    cruiseAtten: 0.82,
+    cruiseAtten: 0.91,
     coastAtten: 0.32,
     highFreqScale: 1.22,
     subBassScale: 0.72,
@@ -67,7 +67,7 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     rpmWeight: 0.34,
     rpmExp: 1.0,
     loadWeight: 0.42,
-    cruiseAtten: 0.78,
+    cruiseAtten: 0.89,
     coastAtten: 0.28,
     highFreqScale: 0.98,
     subBassScale: 1.15,
@@ -79,7 +79,7 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     rpmWeight: 0.38,
     rpmExp: 1.18,
     loadWeight: 0.48,
-    cruiseAtten: 0.90,
+    cruiseAtten: 0.95,
     coastAtten: 0.38,
     highFreqScale: 1.08,
     subBassScale: 1.0,
@@ -1403,15 +1403,15 @@ export class EngineAudio {
     const launchBoost = isLaunch ? 1.08 : 1.0;
     const brakeAtten = isBraking ? 0.94 : 1.0;
 
-    // 四个驾驶模式的真实听感标定（真·主动排气彻底关阀：定速稳住即深度退隐 78%~88%，一踩油门 0.05s 瞬间满血爆发）
+    // 四个驾驶模式的真实听感标定（真·主动排气彻底关阀：定速稳住音量直降 -20dB 接近怠速极轻背景声，踩油 0.05s 秒开阀爆发）
     const modeSpec =
       driveMode === 'eco'
         ? { vol: 0.56, cut: 0.54, sub: 0.55, cruiseCalmMax: 1.0, jetEnergy: 0.52, jetAir: 0.4 }
         : driveMode === 'comfort'
-          ? { vol: 0.8, cut: 0.78, sub: 0.82, cruiseCalmMax: 0.98, jetEnergy: 0.8, jetAir: 0.72 }
+          ? { vol: 0.8, cut: 0.78, sub: 0.82, cruiseCalmMax: 0.99, jetEnergy: 0.8, jetAir: 0.72 }
           : driveMode === 'track'
-            ? { vol: 1.24, cut: 1.38, sub: 1.28, cruiseCalmMax: 0.55, jetEnergy: 1.28, jetAir: 1.35 }
-            : { vol: 1.05, cut: 1.12, sub: 1.08, cruiseCalmMax: 0.94, jetEnergy: 1.05, jetAir: 1.05 };
+            ? { vol: 1.24, cut: 1.38, sub: 1.28, cruiseCalmMax: 0.65, jetEnergy: 1.28, jetAir: 1.35 }
+            : { vol: 1.05, cut: 1.12, sub: 1.08, cruiseCalmMax: 0.96, jetEnergy: 1.05, jetAir: 1.05 };
 
     // 真实座舱静止怠速状态：
     // - 纯电车型 (bmw-i3-iconic / ev-jet)：严格遵循真电车物理铁律——只要车速 < 2.5 km/h（车轮未真正转动），强制 100% 绝对静音！
@@ -1879,22 +1879,23 @@ export class EngineAudio {
       )
     );
     this.onExhaust?.frequency.setTargetAtTime(onCutoff, now, 0.025);
-    // 收油瞬间拉平滤波器 Q 值 (0.72)，彻底消灭高 Q 扫频哨音
-    const targetQ = overrun ? 0.72 : s.resonance * (1 - this.cruiseCalm * 0.25);
+    // 解除 offExhaust 480Hz 与 harshCutLP 950Hz 的死板下限钳位，定速关阀时真正把中高频柔和压暗，彻底不嗡不吵！
+    const targetQ = overrun ? 0.72 : s.resonance * (1 - this.cruiseCalm * 0.35);
     this.onExhaust?.Q.setTargetAtTime(targetQ, now, 0.035);
-    this.offExhaust?.frequency.setTargetAtTime(Math.max(480, onCutoff * 0.68), now, 0.03);
-    this.harshCutLP?.frequency.setTargetAtTime(Math.max(950, 5400 * toneScale * valveCutoffScale), now, 0.05);
+    this.offExhaust?.frequency.setTargetAtTime(Math.max(180, onCutoff * 0.72), now, 0.03);
+    this.harshCutLP?.frequency.setTargetAtTime(Math.max(360, 5400 * toneScale * valveCutoffScale), now, 0.05);
 
     const mix = overrun ? 0.14 : Math.max(0.24, Math.min(1, 0.34 + load * 0.66));
     this.onGain?.gain.setTargetAtTime(Math.sin((Math.PI / 2) * mix), now, 0.03);
     this.offGain?.gain.setTargetAtTime(Math.cos((Math.PI / 2) * mix), now, 0.03);
 
     const firingFreq = (rpm / 120) * p.cylinders;
-    // 彻底关闭收油持续三角波，并在收油瞬间反向挖空 firingEQ (-3.0 dB) 彻底掐断飞机降落单音滑啸！
+    // 彻底关闭收油持续三角波，并在收油或定速关阀时压平/挖空 firingEQ 彻底消除嗡嗡共振峰！
     this.burbleGain?.gain.setTargetAtTime(0.0001, now, 0.03);
 
     this.firingEQ?.frequency.setTargetAtTime(Math.max(48, Math.min(1600, firingFreq)), now, 0.02);
-    this.firingEQ?.gain.setTargetAtTime(overrun ? -3.0 : 3.2, now, 0.04);
+    const firingEqDb = overrun ? -3.0 : 3.2 - this.cruiseCalm * 5.2;
+    this.firingEQ?.gain.setTargetAtTime(firingEqDb, now, 0.04);
 
     // 4. 车载低音炮次谐波通道（大幅克制以适应宝马座椅低音炮，静止和滑行时主动收敛杜绝嗡嗡噪音）
     let subFreq = firingFreq;
@@ -1936,11 +1937,11 @@ export class EngineAudio {
         ? s.supercharger * Math.pow(scBypassClose, 0.85) * (0.24 + 0.76 * Math.pow(scRpmEnv, 0.8)) * 0.145
         : 0;
 
-    // 真实涡轮增压起压频段 1.08k~3.33kHz（告别 7500Hz 耳鸣高频尖叫）
+    // 真实涡轮增压起压频段 1.08k~3.33kHz（定速关阀时同步收拢进气白噪与涡轮哨音，彻底静谧）
     const turboFreq = 1080 + this.boost * 2250;
     const turboGainVal =
-      overrun || load < 0.25 ? 0.0001 : s.turbo * this.boost * 0.022 * (1 - this.coastCalm);
-    const intakeGainVal = s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.2 * (1 - this.coastCalm);
+      overrun || load < 0.25 ? 0.0001 : s.turbo * this.boost * 0.022 * (1 - this.coastCalm) * (1 - this.cruiseCalm * 0.92);
+    const intakeGainVal = s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.2 * (1 - this.coastCalm) * (1 - this.cruiseCalm * 0.92);
 
     if (this.usingNativeIos) {
       this.postNative({
