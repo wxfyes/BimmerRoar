@@ -743,8 +743,8 @@ export const CAR_PRESETS: CarPreset[] = [
       lope: 0.68,
       gain: 1.1,
       pulse: {
-        gains: [1, 0.58, 1, 0.94, 0.58, 1, 0.62, 0.58],
-        offsets: [0, 14, -10, 8, -12, 10, -4, -8],
+        gains: [1, 0.62, 1, 0.94, 0.62, 1, 0.66, 0.62],
+        offsets: [0, 6, -4, 3, -5, 4, 0, -3],
         roughness: 0.38,
         width: 1.32,
         noise: 0.26,
@@ -887,7 +887,7 @@ export const CAR_PRESETS: CarPreset[] = [
       supercharger: 0,
       pops: 0,
       lope: 0,
-      gain: 0.86,
+      gain: 1.12,
       pulse: {
         gains: [1],
         offsets: [0],

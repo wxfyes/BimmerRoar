@@ -343,13 +343,6 @@ final class NativeRoarEngine {
     private var rtScAirLp: Float = 0
     private var rtScAirHp: Float = 0
     private var rtScSmoothGain: Float = 0
-    // 不锈钢排气管尾段短反射腔体（11.3ms + 18.7ms 紧致金属反射，彻底消除干瘪合成感）
-    private var rtTailBuf1 = [Float](repeating: 0, count: 2048)
-    private var rtTailBuf2 = [Float](repeating: 0, count: 2048)
-    private var rtTailIdx1: Int = 0
-    private var rtTailIdx2: Int = 0
-    private var rtTailLp1: Float = 0
-    private var rtTailLp2: Float = 0
     private var rtCombLp = BiquadFilter()
     private var rtCombHp = BiquadFilter()
     private var rtCombBodyEq = BiquadFilter()
@@ -1200,11 +1193,10 @@ final class NativeRoarEngine {
                 rtPulseSlot = (slot + 1) % 16
 
                 if p.combOverrun {
+                    // 真车收油反拖：活塞仍在高速泵气旋转，保留全部气缸连续饱满的沉稳反拖脉动（绝不丢脉冲静音断层！）
                     let r = nextRandFloat()
-                    if r > 0.34 {
-                        let pw: Float = r > 0.82 ? 0.58 : (0.24 + r * 0.22)
-                        rtPulses[slot] = PulseVoice(active: true, age: 0, tau: baseTau * 0.86, amp: cylGain * pw, noise: 0.03)
-                    }
+                    let pw: Float = 0.62 + r * 0.24
+                    rtPulses[slot] = PulseVoice(active: true, age: 0, tau: baseTau * 0.94, amp: cylGain * pw, noise: 0.06)
                     if p.combPopsEnabled && nextRandFloat() < 0.065 * rtCombSpec.crackle {
                         let bSlot = (slot + 1) % 16
                         rtPulseSlot = bSlot
@@ -1267,7 +1259,7 @@ final class NativeRoarEngine {
         rtDcX1 = shaped
         rtDcY1 = dcY
 
-        // 叠加按车型 halfOrder / rolloff 定制的 5 阶气缸谐波基底（精准区分直六/五缸/十字V8/平面V8！）
+        // 还原 v1.4.1 紧致浑厚的谐波基底（仅叠加极克制 0.5× 提味，绝不发虚发糊，并保持收油 0.15 连贯底声）
         let firingHz = Double(max(12.0, (p.combRpm / 120.0) * Float(cyl)))
         let twoPiOverSr = (2.0 * Double.pi) / srDouble
         rtHalfPhase += (firingHz * 0.5) * twoPiOverSr
@@ -1277,38 +1269,20 @@ final class NativeRoarEngine {
         rtHarmPhaseB += (firingHz * 1.004) * twoPiOverSr
         if rtHarmPhaseB > 2.0 * Double.pi { rtHarmPhaseB -= 2.0 * Double.pi }
 
-        let halfW = max(0.0, min(0.9, rtCombSpec.halfOrder)) * 0.42
-        let highRoll = max(0.2, min(1.0, 1.38 - rtCombSpec.rolloff * 0.65))
-        let harmMix: Float = p.combOverrun ? 0.04 : 0.24
+        let halfW = max(0.0, min(0.9, rtCombSpec.halfOrder)) * 0.10
+        let highRoll = max(0.3, min(1.0, 1.35 - rtCombSpec.rolloff * 0.6))
+        let harmMix: Float = p.combOverrun ? 0.15 : 0.23
         let h05 = Float(sin(rtHalfPhase)) * halfW
-        let h10 = Float(sin(rtHarmPhaseA)) * 0.50 + Float(sin(rtHarmPhaseB)) * 0.22
-        let h15 = Float(sin(rtHalfPhase * 3.0)) * halfW * 0.55
-        let h20 = Float(sin(rtHarmPhaseA * 2.0)) * (0.26 * highRoll)
-        let h30 = Float(sin(rtHarmPhaseA * 3.0)) * (0.14 * highRoll)
-        let harmSig = (h05 + h10 + h15 + h20 + h30) * harmMix
+        let h10 = Float(sin(rtHarmPhaseA)) * 0.55 + Float(sin(rtHarmPhaseB)) * 0.25
+        let h20 = Float(sin(rtHarmPhaseA * 2.0)) * (0.28 * highRoll)
+        let harmSig = (h05 + h10 + h20) * harmMix
 
-        // 完整 5 级排气音色链：动态 2 阶低通 -> BodyEQ -> ThroatEQ -> MidScoop (-2.8dB 去鼻音) -> 68Hz 高通
+        // 完整 5 级排气音色链（还原 v1.4.1 紧致干脆无桶感的经典宝马 M5 声场）
         var tone = rtCombLp.process(dcY + harmSig)
         tone = rtCombBodyEq.process(tone)
         tone = rtCombThroatEq.process(tone)
         tone = rtCombMidScoop.process(tone)
         tone = rtCombHp.process(tone)
-
-        // 双延迟不锈钢排气管尾段紧致短反射（11.3ms + 18.7ms，无山洞感，显著增强真车排气金属腔体厚度）
-        let tLen1 = max(64, min(2040, Int(srDouble * 0.0113)))
-        let tLen2 = max(64, min(2040, Int(srDouble * 0.0187)))
-        let ref1 = rtTailBuf1[rtTailIdx1]
-        rtTailLp1 = ref1 * 0.45 + rtTailLp1 * 0.55
-        rtTailBuf1[rtTailIdx1] = tone + rtTailLp1 * 0.26
-        rtTailIdx1 = (rtTailIdx1 + 1) % tLen1
-
-        let ref2 = rtTailBuf2[rtTailIdx2]
-        rtTailLp2 = ref2 * 0.38 + rtTailLp2 * 0.62
-        rtTailBuf2[rtTailIdx2] = tone + rtTailLp2 * 0.22
-        rtTailIdx2 = (rtTailIdx2 + 1) % tLen2
-
-        let tailWet: Float = p.combOverrun ? 0.08 : 0.22
-        tone = tone * (1.0 - tailWet * 0.35) + (rtTailLp1 + rtTailLp2) * 0.5 * tailWet
 
         // 车载低音炮次谐波
         rtSubPhase1 += Double(p.combSubFreq) * twoPiOverSr
@@ -1356,7 +1330,7 @@ final class NativeRoarEngine {
             auxSig += (nextRandFloat() * 2.0 - 1.0) * p.combIntakeGain * 0.26
         }
 
-        return tone * rtCombSmoothLevel * 0.68 + subSig + auxSig
+        return tone * rtCombSmoothLevel * 0.82 + subSig + auxSig
     }
 
     @inline(__always)

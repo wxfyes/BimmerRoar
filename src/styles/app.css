@@ -898,6 +898,55 @@ body,
 .blackout-speed {
   font-size: 76px;
   font-weight: 800;
+}
+
+/* 实车黑匣子调试监控条 */
+.debug-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(12, 18, 30, 0.92);
+  border: 1px solid rgba(0, 194, 255, 0.35);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.debug-metrics {
+  color: #cfe8ff;
+  line-height: 1.45;
+  word-break: break-all;
+}
+
+.debug-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.debug-btn {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.debug-btn.rec {
+  border-color: rgba(255, 68, 88, 0.65);
+  background: rgba(255, 59, 78, 0.22);
+  color: #ff949f;
+}
+
+.debug-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
   color: #ffffff;
   font-variant-numeric: tabular-nums;
   line-height: 1;

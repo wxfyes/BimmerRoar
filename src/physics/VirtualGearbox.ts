@@ -19,6 +19,7 @@ export class VirtualGearbox {
 
   private shiftCooldown = 0;
   private holdUpTimer = 0;
+  private holdDownTimer = 0;
   private cutTimer = 0;
   private blipTimer = 0;
   private shifting: 'none' | 'up' | 'down' = 'none';
@@ -59,6 +60,7 @@ export class VirtualGearbox {
     this.downEffort = 0;
     this.shiftCooldown = 0;
     this.holdUpTimer = 0;
+    this.holdDownTimer = 0;
     this.cutTimer = 0;
     this.blipTimer = 0;
     this.shifting = 'none';
@@ -163,20 +165,20 @@ export class VirtualGearbox {
       overrun = true;
     }
 
-    // 虚拟油门短时峰值保持：急加速结束瞬间保持 0.35s 避免 GPS 帧间微抖动导致声浪发虚；松油/刹车立即打断
-    if (overrun || accel < -0.25 || signalLost) {
+    // 虚拟油门短时峰值保持（缩至 0.22s，一旦减速立刻打断，防止急加速接急减速拖尾打架）
+    if (overrun || accel < -0.15 || signalLost) {
       this.throttleHoldTimer = 0;
       this.throttleHoldVal = 0;
-    } else if (targetLoad >= 0.62) {
+    } else if (targetLoad >= 0.65 && accel > 0.6) {
       this.throttleHoldVal = Math.max(this.throttleHoldVal, targetLoad);
-      this.throttleHoldTimer = 0.35;
+      this.throttleHoldTimer = 0.22;
     } else if (this.throttleHoldTimer > 0) {
       this.throttleHoldTimer = Math.max(0, this.throttleHoldTimer - dt);
-      const held = this.throttleHoldVal * (0.72 + 0.28 * (this.throttleHoldTimer / 0.35));
+      const held = this.throttleHoldVal * (0.75 + 0.25 * (this.throttleHoldTimer / 0.22));
       targetLoad = Math.max(targetLoad, held);
     }
 
-    const loadTau = targetLoad > this.load ? 0.038 : overrun ? 0.065 : 0.095;
+    const loadTau = targetLoad > this.load ? 0.045 : overrun ? 0.095 : 0.11;
     this.load += (targetLoad - this.load) * (1 - Math.exp(-dt / loadTau));
 
     // 显式驾驶状态机分类
@@ -236,9 +238,10 @@ export class VirtualGearbox {
     const downTau = rawPush > this.downEffort ? 1.2 : 0.2;
     this.downEffort += (rawPush - this.downEffort) * (1 - Math.exp(-dt / downTau));
 
-    // 3. 换挡逻辑与冷却计时
+    // 3. 换挡逻辑与防抖冷却计时（双向防乱跳：升档后 0.85s 内禁止立刻降档，降档后 1.15s 内禁止立刻升档）
     this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
     this.holdUpTimer = Math.max(0, this.holdUpTimer - dt);
+    this.holdDownTimer = Math.max(0, this.holdDownTimer - dt);
     this.cutTimer = Math.max(0, this.cutTimer - dt);
     this.blipTimer = Math.max(0, this.blipTimer - dt);
     if (this.cutTimer <= 0 && this.blipTimer <= 0) {
@@ -273,9 +276,9 @@ export class VirtualGearbox {
       } else if (canUpshift && rawGearRpm >= upRpm && !overrun) {
         this.gear++;
         this.shifting = isSmoothEv ? 'none' : 'up';
-        // 燃油车升档干脆短断油，听出清晰的换挡节奏；纯电 i3 保持零断油丝滑阶梯
         this.cutTimer = isSmoothEv ? 0 : Math.max(0.07, p.shiftTime);
-        this.shiftCooldown = 0.38;
+        this.shiftCooldown = 0.55;
+        this.holdDownTimer = 0.85; // 升档后锁定 0.85s 禁止立即降档，彻底杜绝急加急减乱跳档
 
         // 按声音性格分档触发真实升档机械冲击声（Shift Thump，非炸街放炮）：
         // - 涡轮性能 / 美式肌肉 / GTI 运动/赛道深油门升档触发紧致“咚-噗！”
@@ -319,13 +322,14 @@ export class VirtualGearbox {
                   : p.redlineRpm * (0.35 + brakeBias * 0.6);
         const shouldDownshift =
           (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm);
-        if (shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
+        const canDownshift = this.holdDownTimer <= 0 || rawGearRpm < p.idleRpm * 1.45;
+        if (canDownshift && shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
           this.gear--;
           this.shifting = isSmoothEv ? 'none' : 'down';
-          // 干脆利落的降档自动补油（Rev-Match Blip）；刹车态连降冷却缩短至 0.24s
-          this.blipTimer = isSmoothEv || this.mode === 'eco' ? 0 : isHeavyBrake ? 0.155 : 0.14;
-          this.holdUpTimer = 1.1;
-          this.shiftCooldown = isHeavyBrake ? 0.24 : 0.3;
+          // 干脆利落的降档自动补油（补油幅度更自然衔接反拖声，不再突兀炸响）
+          this.blipTimer = isSmoothEv || this.mode === 'eco' ? 0 : 0.13;
+          this.holdUpTimer = 1.15;
+          this.shiftCooldown = isHeavyBrake ? 0.42 : 0.52;
           if (!isSmoothEv && p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
             this.pendingPops.push({
               delay: 0.16,
@@ -357,9 +361,9 @@ export class VirtualGearbox {
       effectiveLoad *= 0.08;
     }
     if (this.blipTimer > 0) {
-      // 降档补油瞬间精准上挑转速并短促开阀，声音干脆清脆不黏糊
-      effectiveLoad = Math.max(effectiveLoad, 0.74);
-      targetRpm = Math.min(p.redlineRpm * 0.95, Math.max(targetRpm * 1.15, targetRpm + 820));
+      // 降档补油自然上挑转速（幅度适中 0.52 负载 + 560rpm），与沉稳反拖声顺滑衔接不突兀
+      effectiveLoad = Math.max(effectiveLoad, 0.52);
+      targetRpm = Math.min(p.redlineRpm * 0.93, Math.max(targetRpm * 1.11, targetRpm + 560));
       effectiveOverrun = false;
     }
 

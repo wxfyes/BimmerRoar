@@ -96,6 +96,10 @@ export const App: React.FC = () => {
   const [carPlayPort, setCarPlayPort] = useState<string | null>(null);
   const [currentAudioOutput, setCurrentAudioOutput] = useState<string | null>(null);
   const [audioState, setAudioState] = useState<string>('idle');
+  const [debugMode, setDebugMode] = useState(false);
+  const [debugRecording, setDebugRecording] = useState(false);
+  const [debugCount, setDebugCount] = useState(0);
+  const [debugLiveLine, setDebugLiveLine] = useState('等待点火采集实车参数…');
   const [throttleDown, setThrottleDown] = useState(false);
   const [brakeDown, setBrakeDown] = useState(false);
   const [cruiseSpeed, setCruiseSpeed] = useState<number | null>(null);
@@ -125,6 +129,14 @@ export const App: React.FC = () => {
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const startedByCarPlayRef = useRef(false);
   const manualStoppedInCarPlayRef = useRef(false);
+  const debugModeRef = useRef(false);
+  const debugRecordingRef = useRef(false);
+  const debugLogsRef = useRef<string[]>([]);
+  const debugRecStartRef = useRef<number>(0);
+  const lastDebugSampleRef = useRef<number>(0);
+
+  debugModeRef.current = debugMode;
+  debugRecordingRef.current = debugRecording;
 
   settingsRef.current = settings;
   runningRef.current = running;
@@ -435,6 +447,31 @@ export const App: React.FC = () => {
         gearboxRef.current.notifyBov();
       }
 
+      // 实车黑匣子 5Hz 录帧（锁屏后台同样持续记录）
+      if ((debugModeRef.current || debugRecordingRef.current) && now - lastDebugSampleRef.current >= 200) {
+        lastDebugSampleRef.current = now;
+        const rawGpsKmh = (sample.rawSpeedMs ?? sample.speedMs) * 3.6;
+        const imuH = sample.imuHorizMs2 ?? 0;
+        const yaw = sample.yawRate ?? 0;
+        const outLvl = audioRef.current.getLastOutputLevel();
+        if (debugRecordingRef.current) {
+          const relSec = ((now - debugRecStartRef.current) / 1000).toFixed(1);
+          const row = `${relSec},${rawGpsKmh.toFixed(1)},${nextSnap.speedKmh.toFixed(1)},${sample.accelMs2.toFixed(2)},${imuH.toFixed(2)},${yaw.toFixed(2)},${Math.round(nextSnap.load * 100)},${Math.round(nextSnap.rpm)},${nextSnap.gear},${nextSnap.driveState ?? ''},${nextSnap.overrun ? 1 : 0},${nextSnap.shifting},${outLvl.toFixed(2)}`;
+          debugLogsRef.current.push(row);
+          if (debugLogsRef.current.length > 1000) {
+            debugLogsRef.current.shift();
+          }
+        }
+        if (!isNativeBg && debugModeRef.current) {
+          setDebugLiveLine(
+            `GPS ${rawGpsKmh.toFixed(1)}→${nextSnap.speedKmh.toFixed(1)} | ACC ${sample.accelMs2 >= 0 ? '+' : ''}${sample.accelMs2.toFixed(2)} | IMU ${imuH.toFixed(2)} Y${yaw.toFixed(2)} | THR ${Math.round(nextSnap.load * 100)}% | ${Math.round(nextSnap.rpm)}R M${nextSnap.gear} | ${nextSnap.driveState ?? '-'} | LVL ${outLvl.toFixed(2)}`
+          );
+          if (debugRecordingRef.current) {
+            setDebugCount(debugLogsRef.current.length);
+          }
+        }
+      }
+
       if (nextSnap.speedKmh < 1.5) {
         armedForRunRef.current = true;
         runStartPerfRef.current = null;
@@ -492,6 +529,53 @@ export const App: React.FC = () => {
       window.__bimmerNativeTick = undefined;
     };
   }, []);
+
+  const handleToggleDebugRecord = useCallback(() => {
+    if (!debugRecordingRef.current) {
+      debugLogsRef.current = [];
+      debugRecStartRef.current = performance.now();
+      setDebugCount(0);
+      setDebugRecording(true);
+      showToast('黑匣子已开始录制（锁屏后台照常记录，最多 3 分钟）');
+    } else {
+      setDebugRecording(false);
+      setDebugCount(debugLogsRef.current.length);
+      showToast(`录制完成，共 ${debugLogsRef.current.length} 帧，点击「复制日志」即可发给 AI`);
+    }
+  }, [showToast]);
+
+  const handleCopyDebugLog = useCallback(async () => {
+    const rows = debugLogsRef.current;
+    if (rows.length === 0) {
+      showToast('暂无录制数据，请先点「开始录制」开一段路');
+      return;
+    }
+    const header = `# BimmerRoar v1.5.2 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const text = header + rows.join('\n');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        showToast(`已复制 ${rows.length} 帧实车日志，可直接粘贴发送！`);
+        return;
+      }
+    } catch {
+      // iOS WKWebView 剪贴板降级
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(`已复制 ${rows.length} 帧实车日志，可直接粘贴发送！`);
+    } catch {
+      showToast('复制失败，请检查系统剪贴板权限');
+    }
+  }, [driveMode, preset.id, settings.volume, showToast]);
 
   const toggleFullscreen = useCallback(async () => {
     try {
@@ -571,6 +655,28 @@ export const App: React.FC = () => {
       </div>
 
       {errorToast && <div className="toast-banner">{errorToast}</div>}
+
+      {/* 实车黑匣子调试监控条（仅开启调试模式后显示） */}
+      {debugMode && (
+        <div className="debug-bar">
+          <div className="debug-metrics">{debugLiveLine}</div>
+          <div className="debug-actions">
+            <button
+              type="button"
+              className={`debug-btn ${debugRecording ? 'rec' : ''}`}
+              onClick={handleToggleDebugRecord}
+            >
+              {debugRecording ? '● 停止录制' : '开始录制'}
+            </button>
+            <button type="button" className="debug-btn" onClick={() => void handleCopyDebugLog()}>
+              复制日志
+            </button>
+            <span className="debug-count">
+              {debugCount > 0 ? `已录 ${debugCount} 帧 (${(debugCount * 0.2).toFixed(0)}s)` : '5Hz 实时监测'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* 主驾驶舱区域 */}
       <main className="cockpit-grid">
@@ -961,6 +1067,18 @@ export const App: React.FC = () => {
                     type="checkbox"
                     checked={settings.idleMute}
                     onChange={(e) => setSettings((s) => ({ ...s, idleMute: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="toggle-item">
+                  <div>
+                    <strong>实车黑匣子调试模式（录参标定）</strong>
+                    <small>显示实时车速/G值/油门/音量，支持一键录帧并复制发给 AI 精调</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={debugMode}
+                    onChange={(e) => setDebugMode(e.target.checked)}
                   />
                 </label>
               </div>

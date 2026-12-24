@@ -142,12 +142,10 @@ class EngineProcessor extends AudioWorkletProcessor {
           const cylGain = (gains[c % gains.length] || 1) * jitter;
 
           if (overrun > 0.5) {
-            // 真实油车收油反拖：彻底去掉风洞白噪声，保留紧致清晰、带不规则强弱起伏的排气管“突-咕噜-突”气缸反拖颗粒感
+            // 真实油车收油反拖：活塞高速反拖泵气，保留饱满连贯的气缸脉冲（绝不丢脉冲静音断层）
             const r = this.nextRand();
-            if (r > 0.34) {
-              const pulseWeight = r > 0.82 ? 0.58 : 0.24 + r * 0.22;
-              this.triggerPulse(cylGain * pulseWeight, baseTau * 0.86, 0.03);
-            }
+            const pulseWeight = 0.62 + r * 0.24;
+            this.triggerPulse(cylGain * pulseWeight, baseTau * 0.94, 0.06);
             if (this.popsEnabled && this.nextRand() < 0.075 * this.crackle) {
               const burstAmp = 1.55 + this.nextRand() * 1.15;
               this.triggerPulse(burstAmp, baseTau * 0.52, 1.05);

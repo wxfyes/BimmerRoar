@@ -106,7 +106,9 @@ export interface AudioSettings {
 
 export interface TelemetrySample {
   speedMs: number;
+  rawSpeedMs?: number; // 原始未平滑 GPS 车速（供调试模式监控）
   accelMs2: number;
+  imuHorizMs2?: number; // 惯导水平加速度（供调试模式监控）
   /** OBD 或演示模式下直接提供 0~1 电门踏板开度，undefined 时由加速度推算 */
   throttleOverride?: number;
   accuracyMeters?: number;

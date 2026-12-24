@@ -46,6 +46,7 @@ export class GpsMotionTelemetry implements TelemetryProvider {
   private usingNativeMotion = false;
 
   private lastSpeed = 0;
+  private rawGpsSpeed = 0;
   private smoothSpeed = 0;
   private accel = 0;
   private imuAccelBoost = 0;
@@ -263,6 +264,7 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     }
 
     this.lastSpeed = measuredSpeed;
+    this.rawGpsSpeed = measuredSpeed;
     this.lastFixTimePerf = nowPerf;
     this.lastFixGpsTime = timestamp;
     this.lastLat = latitude;
@@ -307,30 +309,39 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     const isCornering = this.yawRate > 0.28 && this.lastSpeed > 2.5;
     const hasMotion = this.motionEnabled && (this.usingNativeMotion || this.motionBound);
 
-    // 50Hz 惯导双向瞬态补偿（已叠加陀螺仪转弯抑制 + 0 码防手抖护栏）
-    if (!signalLost && hasMotion && this.imuAccelBoost > 0.16) {
-      const isVehicleMoving = this.lastSpeed >= 0.45;
-      const cornerFactor = isCornering ? 0.2 : 1.0;
-      if (effectiveAccel >= -0.25 && (isVehicleMoving || this.imuAccelBoost > 1.35)) {
-        effectiveAccel = Math.min(8.0, Math.max(effectiveAccel, 0) + this.imuAccelBoost * 0.72 * cornerFactor);
-      } else if (this.lastSpeed > 2.5 && this.imuAccelBoost > 0.35) {
-        effectiveAccel = Math.max(-9.0, effectiveAccel - this.imuAccelBoost * 0.55 * cornerFactor);
+    // 关键防乱铁律：无符号水平加速度 (imuAccelBoost) 绝不能在中高速盲目叠成正加速（否则急加速接急刹车会把刹车 G 值误判成地板油！）
+    // 1. 仅在低速起步阶段 (< 18 km/h / 5.0 m/s) 且非减速态，用惯导辅助 50ms 瞬时起步响应；
+    // 2. 中高速 (>= 18 km/h) 仅在 GPS 已明确处于温和加速且非转弯时，做极克制辅助（上限 +1.2 m/s²），严禁制造反向飙升！
+    if (!signalLost && hasMotion && this.imuAccelBoost > 0.22 && !isCornering) {
+      if (this.lastSpeed < 5.0) {
+        // 起步阶段（0~18 km/h）：静止需 > 1.35 m/s² 真起步才触发，动起来后丝滑补足 GPS 起步延迟
+        if (effectiveAccel >= -0.15 && (this.lastSpeed >= 0.45 || this.imuAccelBoost > 1.35)) {
+          effectiveAccel = Math.min(6.5, Math.max(effectiveAccel, 0) + this.imuAccelBoost * 0.55);
+        }
+      } else if (effectiveAccel > 0.35) {
+        // 中高速且 GPS 已确认正在加速：轻度顺势增强，绝不在刹车瞬间把负 G 当成正加速！
+        effectiveAccel = Math.min(7.0, effectiveAccel + Math.min(1.2, this.imuAccelBoost * 0.22));
+      } else if (effectiveAccel < -0.6) {
+        // 中高速且 GPS 已确认正在减速：顺势辅助刹车灵敏度
+        effectiveAccel = Math.max(-9.0, effectiveAccel - Math.min(1.5, this.imuAccelBoost * 0.25));
       }
     }
 
-    // 精控预测时间 0.35s（兼顾 50ms 瞬时起步与不过度超前）
-    const predWindow = Math.min(elapsed, signalLost ? 0 : 0.35);
+    // 稳健预测窗口 0.20s（急加急减速不超调、不反向打架）
+    const predWindow = Math.min(elapsed, signalLost ? 0 : 0.2);
     const predSpeed =
       this.lastSpeed < 0.45 && this.imuAccelBoost <= 1.35
         ? 0
         : Math.max(0, this.lastSpeed + effectiveAccel * predWindow);
 
-    const speedTau = signalLost ? 0.22 : predSpeed > this.smoothSpeed ? 0.072 : 0.062;
+    const speedTau = signalLost ? 0.22 : predSpeed > this.smoothSpeed ? 0.085 : 0.075;
     this.smoothSpeed += (predSpeed - this.smoothSpeed) * (1 - Math.exp(-dt / speedTau));
 
     return {
       speedMs: this.smoothSpeed,
+      rawSpeedMs: this.rawGpsSpeed,
       accelMs2: effectiveAccel,
+      imuHorizMs2: this.imuAccelBoost,
       accuracyMeters: this.lastAccuracy,
       stale,
       source: 'gps',
