@@ -307,34 +307,17 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     }
 
     const isCornering = this.yawRate > 0.28 && this.lastSpeed > 2.5;
-    const hasMotion = this.motionEnabled && (this.usingNativeMotion || this.motionBound);
 
-    // 关键防乱铁律：无符号水平加速度 (imuAccelBoost) 绝不能在中高速盲目叠成正加速（否则急加速接急刹车会把刹车 G 值误判成地板油！）
-    // 1. 仅在低速起步阶段 (< 18 km/h / 5.0 m/s) 且非减速态，用惯导辅助 50ms 瞬时起步响应；
-    // 2. 中高速 (>= 18 km/h) 仅在 GPS 已明确处于温和加速且非转弯时，做极克制辅助（上限 +1.2 m/s²），严禁制造反向飙升！
-    if (!signalLost && hasMotion && this.imuAccelBoost > 0.22 && !isCornering) {
-      if (this.lastSpeed < 5.0) {
-        // 起步阶段（0~18 km/h）：静止需 > 1.35 m/s² 真起步才触发，动起来后丝滑补足 GPS 起步延迟
-        if (effectiveAccel >= -0.15 && (this.lastSpeed >= 0.45 || this.imuAccelBoost > 1.35)) {
-          effectiveAccel = Math.min(6.5, Math.max(effectiveAccel, 0) + this.imuAccelBoost * 0.55);
-        }
-      } else if (effectiveAccel > 0.35) {
-        // 中高速且 GPS 已确认正在加速：轻度顺势增强，绝不在刹车瞬间把负 G 当成正加速！
-        effectiveAccel = Math.min(7.0, effectiveAccel + Math.min(1.2, this.imuAccelBoost * 0.22));
-      } else if (effectiveAccel < -0.6) {
-        // 中高速且 GPS 已确认正在减速：顺势辅助刹车灵敏度
-        effectiveAccel = Math.max(-9.0, effectiveAccel - Math.min(1.5, this.imuAccelBoost * 0.25));
-      }
-    }
-
-    // 稳健预测窗口 0.20s（急加急减速不超调、不反向打架）
-    const predWindow = Math.min(elapsed, signalLost ? 0 : 0.2);
+    // 回归 v1.4.2 纯净稳健 GPS 物理内核：
+    // 无符号手机加速度计无法分辨车头/车尾方向，在 1Hz GPS 滞后窗口内会把刹车 G 值与颠簸误判成地板油；
+    // 因此彻底禁止无符号惯导往行驶中的油门/加速度里乱加正向 G 值，仅保留纯粹平滑的 GPS 车速与真实加速度！
+    const predWindow = Math.min(elapsed, signalLost ? 0 : 0.16);
     const predSpeed =
-      this.lastSpeed < 0.45 && this.imuAccelBoost <= 1.35
+      this.lastSpeed < 0.45
         ? 0
         : Math.max(0, this.lastSpeed + effectiveAccel * predWindow);
 
-    const speedTau = signalLost ? 0.22 : predSpeed > this.smoothSpeed ? 0.085 : 0.075;
+    const speedTau = signalLost ? 0.22 : predSpeed > this.smoothSpeed ? 0.08 : 0.07;
     this.smoothSpeed += (predSpeed - this.smoothSpeed) * (1 - Math.exp(-dt / speedTau));
 
     return {

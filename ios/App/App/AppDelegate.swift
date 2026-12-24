@@ -367,6 +367,32 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
                 }
             }
 
+        case "shareCsv":
+            if let text = body["text"] as? String {
+                let rawName = (body["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let safeName = rawName.isEmpty ? "BimmerRoar_log.csv" : rawName
+                DispatchQueue.main.async { [weak self] in
+                    let fileUrl = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
+                    do {
+                        try text.write(to: fileUrl, atomically: true, encoding: .utf8)
+                        guard let rootVC = self?.window?.rootViewController else { return }
+                        var topVC = rootVC
+                        while let presented = topVC.presentedViewController {
+                            topVC = presented
+                        }
+                        let activityVC = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
+                        if let pop = activityVC.popoverPresentationController {
+                            pop.sourceView = topVC.view
+                            pop.sourceRect = CGRect(x: topVC.view.bounds.midX, y: topVC.view.bounds.midY, width: 1, height: 1)
+                            pop.permittedArrowDirections = []
+                        }
+                        topVC.present(activityVC, animated: true, completion: nil)
+                    } catch {
+                        UIPasteboard.general.string = text
+                    }
+                }
+            }
+
         case "start":
             configureCarPlayAudioSession(activate: true)
             NativeRoarEngine.shared.start()

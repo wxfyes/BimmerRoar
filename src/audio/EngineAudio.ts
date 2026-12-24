@@ -351,6 +351,7 @@ export interface NativeAndroidBridge {
   setAutoStop: (enabled: boolean) => void;
   ready: (autoStop: boolean) => void;
   copyText?: (text: string) => boolean;
+  shareCsv?: (filename: string, text: string) => boolean;
 }
 
 declare global {

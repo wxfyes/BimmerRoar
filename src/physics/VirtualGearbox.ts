@@ -29,8 +29,6 @@ export class VirtualGearbox {
   private coastTimer = 0;
   private steadyCruiseTimer = 0;
   private liftOffArmed = false;
-  private throttleHoldVal = 0;
-  private throttleHoldTimer = 0;
   private driveState: DriveState = 'idle';
 
   private pendingPops: { delay: number; strength: number }[] = [];
@@ -70,8 +68,6 @@ export class VirtualGearbox {
     this.coastTimer = 0;
     this.steadyCruiseTimer = 0;
     this.liftOffArmed = false;
-    this.throttleHoldVal = 0;
-    this.throttleHoldTimer = 0;
     this.driveState = 'idle';
   }
 
@@ -146,41 +142,33 @@ export class VirtualGearbox {
     const isCornering = Boolean(telemetry.isCornering);
     const signalLost = Boolean(telemetry.signalLost);
 
-    // 1. 计算目标虚拟油门、短时峰值保持（Throttle Hold）与收油/刹车判别
-    let targetLoad = 0.04;
+    // 1. 回归 v1.4.2 纯净线性虚拟油门与收油/刹车判别（移除易造成油门发飘的峰值保持）
+    let targetLoad = 0.03;
     let overrun = false;
 
     if (telemetry.throttleOverride !== undefined) {
       targetLoad = clamp(telemetry.throttleOverride, 0, 1);
       overrun = targetLoad < 0.06 && speedMs > 1.8 && this.rpm > p.idleRpm * 1.22;
     } else if (signalLost) {
-      targetLoad = 0.05;
-      overrun = speedMs > 3.0;
+      targetLoad = 0.04;
+      overrun = speedMs > 2.5;
     } else if (speedMs < 0.7 && accel < 0.45) {
+      // 停车等红灯抗 GPS 微小漂移，锁定极低怠速负载
       targetLoad = 0.03;
-    } else if (accel > -0.18) {
-      // 转弯中轻微收敛虚拟油门灵敏度，避免把侧向摆动误当急加速
-      const cornerMul = isCornering ? 0.72 : 1.0;
-      targetLoad = clamp((0.15 + 0.25 * accel * (0.58 + 0.85 * settings.intensity)) * cornerMul, 0.07, 1);
-    } else if (speedMs > 1.8) {
+    } else if (accel <= -0.22) {
+      // 只要处于明确减速/刹车（哪怕低至 2.5 km/h 快刹停），坚决保持收油收声状态，
+      // 彻底修复日志 121.6s 实锤的“6→2 km/h 刹停瞬间误跳回 cruise 导致音量反弹飙高”Bug！
       targetLoad = 0;
-      overrun = true;
+      overrun = speedMs > 0.75;
+    } else if (accel > -0.18) {
+      const cornerMul = isCornering ? 0.8 : 1.0;
+      targetLoad = clamp((0.15 + 0.24 * Math.max(0, accel) * (0.58 + 0.85 * settings.intensity)) * cornerMul, 0.07, 1);
+    } else {
+      targetLoad = 0.04;
+      overrun = speedMs > 1.8;
     }
 
-    // 虚拟油门短时峰值保持（缩至 0.22s，一旦减速立刻打断，防止急加速接急减速拖尾打架）
-    if (overrun || accel < -0.15 || signalLost) {
-      this.throttleHoldTimer = 0;
-      this.throttleHoldVal = 0;
-    } else if (targetLoad >= 0.65 && accel > 0.6) {
-      this.throttleHoldVal = Math.max(this.throttleHoldVal, targetLoad);
-      this.throttleHoldTimer = 0.22;
-    } else if (this.throttleHoldTimer > 0) {
-      this.throttleHoldTimer = Math.max(0, this.throttleHoldTimer - dt);
-      const held = this.throttleHoldVal * (0.75 + 0.25 * (this.throttleHoldTimer / 0.22));
-      targetLoad = Math.max(targetLoad, held);
-    }
-
-    const loadTau = targetLoad > this.load ? 0.045 : overrun ? 0.095 : 0.11;
+    const loadTau = targetLoad > this.load ? 0.045 : overrun ? 0.085 : 0.1;
     this.load += (targetLoad - this.load) * (1 - Math.exp(-dt / loadTau));
 
     // 全速域稳态定速计时（覆盖市区 40 km/h 到高速 120 km/h，只要右脚稳住不再加速就开始计时）
@@ -350,19 +338,9 @@ export class VirtualGearbox {
                 : this.mode === 'eco'
                   ? p.redlineRpm * 0.26
                   : p.redlineRpm * (0.35 + brakeBias * 0.6);
-        // 仅在真正处于高档低转定速巡航（>=4档且转速低于 2.4 倍怠速）突然地板油超车时，才触发一次 Kickdown 降档；
-        // 严格遵守 holdDownTimer 防抖锁，绝不在正常提速刚升档后反复降档补油乱轰！
-        const wantKickdown =
-          !isSmoothEv &&
-          !overrun &&
-          this.mode !== 'eco' &&
-          this.gear >= 3 &&
-          accel > 2.2 &&
-          this.load > 0.72 &&
-          rawGearRpm < p.idleRpm * 2.4 &&
-          nextLowRpm < p.redlineRpm * 0.82;
+        // 回归 v1.4.2 稳健降档逻辑（移除易乱触发补油轰鸣的 Kickdown 逻辑，严格遵守升档防抖锁）
         const shouldDownshift =
-          (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm) || wantKickdown;
+          (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm);
         const canDownshift = this.holdDownTimer <= 0 || rawGearRpm < p.idleRpm * 1.45;
         if (canDownshift && shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
           this.gear--;
@@ -381,18 +359,10 @@ export class VirtualGearbox {
       }
     }
 
-    // 4. 动态转速模型：基础车速齿比转速 + 全档位弹性油门转速修正（同车速下大油门与轻巡航层次分明）
+    // 4. 回归 v1.4.2 线性精准齿比转速模型（仅 1 档极低速起步保留离合滑磨，彻底消除中高速弹性拉转造成的油门发虚乱蹦）
     let targetRpm = Math.max(p.idleRpm, this.wheelRpmToEngineRpm(speedMs, this.gear));
-    if (!isSmoothEv && !overrun && this.load > 0.18) {
-      if (this.gear === 0 && speedMs < 5.5) {
-        // 起步阶段液力变矩器/离合弹性拉转，起步瞬间立刻有劲
-        targetRpm = Math.max(targetRpm, p.idleRpm + this.load * 1350);
-      } else {
-        // 中低速深油门叠加弹性转速上浮，高速巡航自然收敛为 0
-        const speedAtten = clamp(1 - speedKmh / 145, 0.1, 1);
-        const throttleSlip = Math.max(0, this.load - 0.25) * 440 * speedAtten;
-        targetRpm = Math.min(p.redlineRpm * 0.97, targetRpm + throttleSlip);
-      }
+    if (!isSmoothEv && !overrun && this.gear === 0 && speedMs < 4.5 && this.load > 0.18) {
+      targetRpm = Math.max(targetRpm, p.idleRpm + this.load * 1300);
     }
 
     let effectiveLoad = this.load;

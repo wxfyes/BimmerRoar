@@ -608,14 +608,69 @@ export const App: React.FC = () => {
     }
   }, [showToast]);
 
+  const handleShareDebugCsv = useCallback(() => {
+    const rows = debugLogsRef.current;
+    if (rows.length === 0) {
+      showToast('暂无录制数据，请先开启黑匣子并点火开一段路');
+      return;
+    }
+    const nowDate = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${pad(nowDate.getMonth() + 1)}${pad(nowDate.getDate())}_${pad(nowDate.getHours())}${pad(nowDate.getMinutes())}`;
+    const filename = `BimmerRoar_${preset.id}_${stamp}.csv`;
+    const header = `# BimmerRoar v1.6.4 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const text = header + rows.join('\n');
+
+    const iosBridge = getNativeIosBridge();
+    if (iosBridge) {
+      try {
+        iosBridge.postMessage({ cmd: 'shareCsv', filename, text });
+        showToast('已弹出分享菜单，选「微信 → 文件传输助手」即可发文件！');
+        return;
+      } catch {
+        // 降级
+      }
+    }
+    const androidBridge = getNativeAndroidBridge();
+    if (androidBridge?.shareCsv) {
+      try {
+        if (androidBridge.shareCsv(filename, text)) {
+          showToast('已弹出分享菜单，选「微信 → 文件传输助手」即可发文件！');
+          return;
+        }
+      } catch {
+        // 降级
+      }
+    }
+
+    // 桌面浏览器：直接触发 CSV 文件下载
+    try {
+      const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${filename}`);
+    } catch {
+      showToast('导出失败，请点击「复制摘要」');
+    }
+  }, [driveMode, preset.id, settings.volume, showToast]);
+
   const handleCopyDebugLog = useCallback(async () => {
     const rows = debugLogsRef.current;
     if (rows.length === 0) {
       showToast('暂无录制数据，请先开启黑匣子并点火开一段路');
       return;
     }
-    const header = `# BimmerRoar v1.6.3 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
-    const text = header + rows.join('\n');
+    // 微信单条消息限长：复制模式自动抽稀为最近 45 秒 1Hz 精简摘要（约 1500 字永不截断）；全量请点「发微信 CSV」
+    const recent = rows.slice(-225);
+    const sampled = recent.filter((_, idx) => idx % 5 === 0 || idx === recent.length - 1);
+    const header = `# BimmerRoar v1.6.4 (45s摘要) | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | rows=${sampled.length}/${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const text = header + sampled.join('\n');
 
     // 1. 优先走 Android / iOS 原生系统剪贴板（100% 绕过 WebView 权限限制，必成功！）
     const androidBridge = getNativeAndroidBridge();
@@ -762,8 +817,11 @@ export const App: React.FC = () => {
             >
               {debugRecording ? '● 停止录制' : '开始录制'}
             </button>
+            <button type="button" className="debug-btn" onClick={handleShareDebugCsv}>
+              发微信 CSV
+            </button>
             <button type="button" className="debug-btn" onClick={() => void handleCopyDebugLog()}>
-              复制日志
+              复制摘要
             </button>
             <span className="debug-count">
               {debugCount > 0 ? `已录 ${debugCount} 帧 (${(debugCount * 0.2).toFixed(0)}s)` : '5Hz 实时监测'}

@@ -9,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,8 +19,12 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
@@ -324,6 +329,29 @@ public class MainActivity extends BridgeActivity {
             } catch (Throwable ignored) {
             }
             return false;
+        }
+
+        @JavascriptInterface
+        public boolean shareCsv(String filename, String text) {
+            if (text == null) return false;
+            String safeName = (filename != null && !filename.trim().isEmpty()) ? filename.trim() : "BimmerRoar_log.csv";
+            mainHandler.post(() -> {
+                try {
+                    File outFile = new File(getCacheDir(), safeName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(text.getBytes(StandardCharsets.UTF_8));
+                    }
+                    Uri uri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", outFile);
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setType("text/csv");
+                    sendIntent.putExtra(Intent.EXTRA_STREAM, uri);
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, safeName);
+                    sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(sendIntent, "分享实车黑匣子日志到微信"));
+                } catch (Throwable ignored) {
+                }
+            });
+            return true;
         }
     }
 }
