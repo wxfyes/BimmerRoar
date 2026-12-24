@@ -142,10 +142,10 @@ class EngineProcessor extends AudioWorkletProcessor {
           const cylGain = (gains[c % gains.length] || 1) * jitter;
 
           if (overrun > 0.5) {
-            // 真实油车收油反拖：活塞高速反拖泵气，保留饱满连贯的气缸脉冲（绝不丢脉冲静音断层）
+            // 真实油车收油反拖：更短脆且带自然强弱起伏的气缸反拖脉冲，颗粒分明绝无飞机降落长鸣
             const r = this.nextRand();
-            const pulseWeight = 0.62 + r * 0.24;
-            this.triggerPulse(cylGain * pulseWeight, baseTau * 0.94, 0.06);
+            const pulseWeight = 0.52 + r * 0.44;
+            this.triggerPulse(cylGain * pulseWeight, baseTau * 0.78, 0.05);
             if (this.popsEnabled && this.nextRand() < 0.075 * this.crackle) {
               const burstAmp = 1.55 + this.nextRand() * 1.15;
               this.triggerPulse(burstAmp, baseTau * 0.52, 1.05);
@@ -190,8 +190,8 @@ class EngineProcessor extends AudioWorkletProcessor {
       }
 
       let combSum = 0;
-      // 收油时大幅降低排气管梳状反馈（×0.56），彻底消除高反馈管腔共振造成的“喷气飞机长鸣”
-      const fbScale = overrun > 0.5 ? 0.56 : 1.0;
+      // 收油时大幅降低排气管梳状反馈 (0.34) 并提高直达干脉冲，彻底消灭高反馈管腔共振造成的“喷气飞机长鸣”
+      const fbScale = overrun > 0.5 ? 0.34 : 1.0;
       for (let p = 0; p < pipeCount; p++) {
         const pipe = pipes[p];
         const delayed = pipe.buf[pipe.idx];
@@ -201,10 +201,11 @@ class EngineProcessor extends AudioWorkletProcessor {
         pipe.idx = (pipe.idx + 1) % pipe.len;
         combSum += pipe.lp;
       }
-      const mixed = direct * s + (pipeCount > 0 ? (combSum / pipeCount) * (1.18 - direct * 0.42) : 0);
+      const effDirect = overrun > 0.5 ? Math.min(0.84, direct + 0.32) : direct;
+      const mixed = effDirect * s + (pipeCount > 0 ? (combSum / pipeCount) * (1.18 - effDirect * 0.42) : 0);
 
       // 收油时保持稍高的脉冲清晰度，避免被低通糊成一条嗡嗡直线
-      const curWarmAlpha = overrun > 0.5 ? Math.min(0.42, warmAlpha + 0.08) : warmAlpha;
+      const curWarmAlpha = overrun > 0.5 ? Math.min(0.48, warmAlpha + 0.14) : warmAlpha;
       this.warmLp += curWarmAlpha * (mixed - this.warmLp);
       const shaped = Math.tanh(this.warmLp * 1.15);
 

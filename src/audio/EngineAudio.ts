@@ -1872,8 +1872,8 @@ export class EngineAudio {
       (1 - this.idleCalm * 0.88) *
       (1 - this.coastCalm * 0.82);
     const subAmount = Math.min(
-      0.46, // 地狱猫等肌肉车低频防过载护栏，避免车机座椅低音炮轰头失真
-      subWeight * 0.35 * (0.14 + 0.36 * load + 0.14 * (1 - rpmNorm * 0.4) + attackBoost * 0.3) * (overrun ? 0.55 : 1.0)
+      0.46, // 地狱猫等肌肉车低频防过载护栏，避免车机座椅低音炮轰头失真；收油大幅压低纯正弦次低音彻底消灭飞机降落嗡嗡音！
+      subWeight * 0.35 * (0.14 + 0.36 * load + 0.14 * (1 - rpmNorm * 0.4) + attackBoost * 0.3) * (overrun ? 0.14 : 1.0)
     );
     this.subGain?.gain.setTargetAtTime(subAmount, now, 0.028);
 

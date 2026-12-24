@@ -334,7 +334,6 @@ final class NativeRoarEngine {
     private var rtMechEnv: Float = 0
     private var rtHarmPhaseA: Double = 0
     private var rtHarmPhaseB: Double = 0
-    private var rtHalfPhase: Double = 0
     private var rtSubPhase1: Double = 0
     private var rtSubPhase2: Double = 0
     private var rtTurboPhase: Double = 0
@@ -1193,10 +1192,10 @@ final class NativeRoarEngine {
                 rtPulseSlot = (slot + 1) % 16
 
                 if p.combOverrun {
-                    // 真车收油反拖：活塞仍在高速泵气旋转，保留全部气缸连续饱满的沉稳反拖脉动（绝不丢脉冲静音断层！）
+                    // 真油车收油反拖：脉冲更短脆 (0.78x) 且带自然不规则强弱起伏，颗粒感分明，彻底告别飞机降落长鸣！
                     let r = nextRandFloat()
-                    let pw: Float = 0.62 + r * 0.24
-                    rtPulses[slot] = PulseVoice(active: true, age: 0, tau: baseTau * 0.94, amp: cylGain * pw, noise: 0.06)
+                    let pw: Float = 0.52 + r * 0.44
+                    rtPulses[slot] = PulseVoice(active: true, age: 0, tau: baseTau * 0.78, amp: cylGain * pw, noise: 0.05)
                     if p.combPopsEnabled && nextRandFloat() < 0.065 * rtCombSpec.crackle {
                         let bSlot = (slot + 1) % 16
                         rtPulseSlot = bSlot
@@ -1237,7 +1236,8 @@ final class NativeRoarEngine {
             rtMechEnv *= 0.996
         }
 
-        let fbScale: Float = p.combOverrun ? 0.56 : 1.0
+        // 收油大幅降低梳状管腔反馈至 0.34 并提高干脉冲直达占比，彻底消灭“飞机机舱嗡嗡长鸣”，只留紧致真气缸反拖颗粒！
+        let fbScale: Float = p.combOverrun ? 0.34 : 1.0
         let d1 = rtPipe1Buf[rtPipe1Idx]
         rtPipe1Lp = d1 * 0.52 + rtPipe1Lp * 0.48
         rtPipe1Buf[rtPipe1Idx] = s + rtPipe1Lp * rtCombSpec.pipeFb1 * fbScale
@@ -1249,33 +1249,30 @@ final class NativeRoarEngine {
         rtPipe2Idx = (rtPipe2Idx + 1) % rtPipe2Len
 
         let combSum = (rtPipe1Lp + rtPipe2Lp) * 0.5
-        let mixed = rtCombSpec.direct * s + combSum * (1.18 - rtCombSpec.direct * 0.42)
-        let curAlpha = p.combOverrun ? min(0.42, warmAlpha + 0.08) : warmAlpha
+        let effDirect: Float = p.combOverrun ? min(0.84, rtCombSpec.direct + 0.32) : rtCombSpec.direct
+        let mixed = effDirect * s + combSum * (1.18 - effDirect * 0.42)
+        let curAlpha = p.combOverrun ? min(0.48, warmAlpha + 0.14) : warmAlpha
         rtWarmLp += curAlpha * (mixed - rtWarmLp)
-        let shaped = tanh(rtWarmLp * 1.15) * 0.58
+        let shaped = tanh(rtWarmLp * 1.15) * 0.62
 
         // DC Blocker
         let dcY = shaped - rtDcX1 + 0.995 * rtDcY1
         rtDcX1 = shaped
         rtDcY1 = dcY
 
-        // 还原 v1.4.1 紧致浑厚的谐波基底（仅叠加极克制 0.5× 提味，绝不发虚发糊，并保持收油 0.15 连贯底声）
+        // 回归 v1.4.1 最纯净紧致的 1×/2× 谐波基底（彻底去掉发虚的 0.5× 半阶正弦）；收油掐断平滑正弦 (0.02) 消灭飞机长鸣！
         let firingHz = Double(max(12.0, (p.combRpm / 120.0) * Float(cyl)))
         let twoPiOverSr = (2.0 * Double.pi) / srDouble
-        rtHalfPhase += (firingHz * 0.5) * twoPiOverSr
-        if rtHalfPhase > 2.0 * Double.pi { rtHalfPhase -= 2.0 * Double.pi }
         rtHarmPhaseA += firingHz * twoPiOverSr
         if rtHarmPhaseA > 2.0 * Double.pi { rtHarmPhaseA -= 2.0 * Double.pi }
         rtHarmPhaseB += (firingHz * 1.004) * twoPiOverSr
         if rtHarmPhaseB > 2.0 * Double.pi { rtHarmPhaseB -= 2.0 * Double.pi }
 
-        let halfW = max(0.0, min(0.9, rtCombSpec.halfOrder)) * 0.10
-        let highRoll = max(0.3, min(1.0, 1.35 - rtCombSpec.rolloff * 0.6))
-        let harmMix: Float = p.combOverrun ? 0.15 : 0.23
-        let h05 = Float(sin(rtHalfPhase)) * halfW
-        let h10 = Float(sin(rtHarmPhaseA)) * 0.55 + Float(sin(rtHarmPhaseB)) * 0.25
+        let highRoll = max(0.35, min(1.0, 1.38 - rtCombSpec.rolloff * 0.58))
+        let harmMix: Float = p.combOverrun ? 0.02 : 0.22
+        let h10 = Float(sin(rtHarmPhaseA)) * 0.56 + Float(sin(rtHarmPhaseB)) * 0.25
         let h20 = Float(sin(rtHarmPhaseA * 2.0)) * (0.28 * highRoll)
-        let harmSig = (h05 + h10 + h20) * harmMix
+        let harmSig = (h10 + h20) * harmMix
 
         // 完整 5 级排气音色链（还原 v1.4.1 紧致干脆无桶感的经典宝马 M5 声场）
         var tone = rtCombLp.process(dcY + harmSig)

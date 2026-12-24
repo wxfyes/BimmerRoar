@@ -566,7 +566,7 @@ export const App: React.FC = () => {
       showToast('暂无录制数据，请先点「开始录制」开一段路');
       return;
     }
-    const header = `# BimmerRoar v1.5.3 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.5.4 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -890,7 +890,7 @@ export const App: React.FC = () => {
         <section className="garage-section">
           <div className="section-head">
             <h2>旗舰声浪库</h2>
-            <span>7 款实车原录 + {CAR_PRESETS.length - 7} 款物理引擎</span>
+            <span>1 款原厂实录 + {CAR_PRESETS.length - 1} 款物理引擎</span>
           </div>
           <div className="car-grid">
             {CAR_PRESETS.map((car) => {
