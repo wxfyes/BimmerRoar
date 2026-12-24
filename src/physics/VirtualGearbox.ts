@@ -27,6 +27,7 @@ export class VirtualGearbox {
   private limiterPhase = 0;
   private driveArmedTimer = 0;
   private coastTimer = 0;
+  private steadyCruiseTimer = 0;
   private liftOffArmed = false;
   private throttleHoldVal = 0;
   private throttleHoldTimer = 0;
@@ -67,6 +68,7 @@ export class VirtualGearbox {
     this.pendingPops = [];
     this.driveArmedTimer = 0;
     this.coastTimer = 0;
+    this.steadyCruiseTimer = 0;
     this.liftOffArmed = false;
     this.throttleHoldVal = 0;
     this.throttleHoldTimer = 0;
@@ -181,6 +183,15 @@ export class VirtualGearbox {
     const loadTau = targetLoad > this.load ? 0.045 : overrun ? 0.095 : 0.11;
     this.load += (targetLoad - this.load) * (1 - Math.exp(-dt / loadTau));
 
+    // 全速域稳态定速计时（覆盖市区 40 km/h 到高速 120 km/h，只要右脚稳住不再加速就开始计时）
+    const isSteadyCruiseNow =
+      speedKmh >= 18 && !overrun && !signalLost && Math.abs(accel) < 0.38 && this.load < 0.28;
+    if (isSteadyCruiseNow) {
+      this.steadyCruiseTimer = Math.min(10, this.steadyCruiseTimer + dt);
+    } else {
+      this.steadyCruiseTimer = 0;
+    }
+
     // 显式驾驶状态机分类
     const isHeavyBrake = overrun && accel < -2.1 && speedKmh > 10;
     if (signalLost) {
@@ -257,7 +268,7 @@ export class VirtualGearbox {
       // 极低速滑停（<8 km/h）直接干脆归回 1 档，不拖高档
       this.gear = 0;
     } else if (this.shiftCooldown <= 0 && speedMs > 1.5) {
-      // 舒适/节能模式松油滑行（非重刹）>0.42s 时自动顺滑进高巡航档卸转，还原真宝马 8AT 泄气滑行
+      // 1) 舒适/节能模式松油滑行（非重刹）>0.42s 时自动顺滑进高巡航档卸转，还原真宝马 8AT 泄气滑行
       const wantCoastUpshift =
         !isSmoothEv &&
         overrun &&
@@ -267,12 +278,31 @@ export class VirtualGearbox {
         this.gear < maxGear &&
         this.wheelRpmToEngineRpm(speedMs, this.gear + 1) >= p.idleRpm * 1.48;
 
+      // 2) 全速域智能定速巡航升档（覆盖 40/60/80/90/110/120 km/h）：
+      //    只要稳住车速 > 1.2s（非赛道），像真宝马 ZF 8AT 一样逐级无顿挫升入高巡航档，把转速自然压回 ~1700-2200 转绝不卡高转直叫
+      const cruiseTargetRpm =
+        this.mode === 'eco'
+          ? p.idleRpm * 1.95
+          : this.mode === 'comfort'
+            ? p.idleRpm * 2.15
+            : p.idleRpm * 2.35;
+      const nextUpRpm =
+        this.gear < maxGear ? this.wheelRpmToEngineRpm(speedMs, this.gear + 1) : 0;
+      const wantSteadyCruiseUpshift =
+        !isSmoothEv &&
+        this.mode !== 'track' &&
+        this.steadyCruiseTimer > 1.2 &&
+        this.gear < maxGear &&
+        rawGearRpm > cruiseTargetRpm &&
+        nextUpRpm >= p.idleRpm * 1.45;
+
       const canUpshift = this.gear < maxGear && (this.holdUpTimer <= 0 || rawGearRpm > p.redlineRpm * 0.93);
-      if (wantCoastUpshift) {
+      if (wantCoastUpshift || wantSteadyCruiseUpshift) {
         this.gear++;
         this.shifting = 'up';
-        this.cutTimer = 0; // 滑行进高档无断油顿挫，丝滑卸转
-        this.shiftCooldown = 0.5;
+        this.cutTimer = 0; // 滑行/定速进高档无断油顿挫，丝滑卸转
+        this.shiftCooldown = wantSteadyCruiseUpshift ? 0.65 : 0.5;
+        this.holdDownTimer = 0.85;
       } else if (canUpshift && rawGearRpm >= upRpm && !overrun) {
         this.gear++;
         this.shifting = isSmoothEv ? 'none' : 'up';
@@ -320,9 +350,17 @@ export class VirtualGearbox {
                 : this.mode === 'eco'
                   ? p.redlineRpm * 0.26
                   : p.redlineRpm * (0.35 + brakeBias * 0.6);
+        // 定速高档低转巡航中突然深踩油门超车，触发真宝马 Kickdown 瞬时降档爆发！
+        const wantKickdown =
+          !isSmoothEv &&
+          !overrun &&
+          this.mode !== 'eco' &&
+          (accel > 1.1 || this.load > 0.56) &&
+          rawGearRpm < p.redlineRpm * 0.52 &&
+          nextLowRpm < p.redlineRpm * 0.86;
         const shouldDownshift =
-          (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm);
-        const canDownshift = this.holdDownTimer <= 0 || rawGearRpm < p.idleRpm * 1.45;
+          (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm) || wantKickdown;
+        const canDownshift = this.holdDownTimer <= 0 || rawGearRpm < p.idleRpm * 1.45 || wantKickdown;
         if (canDownshift && shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
           this.gear--;
           this.shifting = isSmoothEv ? 'none' : 'down';
