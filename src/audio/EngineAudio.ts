@@ -476,7 +476,9 @@ export class EngineAudio {
         bodyFreq: p.sound.body.freq,
         bodyGain: p.sound.body.gain,
         throatFreq: p.sound.throat?.freq ?? 225,
-        throatGain: p.sound.throat?.gain ?? 3.6
+        throatGain: p.sound.throat?.gain ?? 3.6,
+        halfOrder: p.sound.halfOrder,
+        rolloff: p.sound.rolloff
       }
     });
   }
@@ -1560,10 +1562,13 @@ export class EngineAudio {
           ? 0
           : (1 - this.idleCalm) * Math.min(1, Math.max(0, (speedKmh - 2.5) / 9.5))
         : 1;
+      // 6 款超跑实录 WAV 平均响度为 -20dB（比 i3 的 -11dB 低 ~9dB），给予 +4.5dB (1.68x) 响度匹配让全库音量均衡
+      const packLoudnessMakeup = isI3Ev ? 1.0 : 1.68;
       const sampleLevel = i3Silent
         ? 0
         : s.gain *
           0.7 *
+          packLoudnessMakeup *
           valveLevelScale *
           coastLevelMul *
           (isI3Ev
@@ -1598,8 +1603,12 @@ export class EngineAudio {
 
       // 彻底关闭真车采样模式的人工正弦次低音波，杜绝宝马座椅低音炮产生“飞机嗡嗡”车厢共振！
       this.subGain?.gain.setTargetAtTime(0.0001, now, 0.03);
-      this.turboOsc?.frequency.setTargetAtTime(1700 + this.boost * 5600, now, 0.04);
-      this.turboGain?.gain.setTargetAtTime(s.turbo * this.boost * 0.035, now, 0.04);
+      this.turboOsc?.frequency.setTargetAtTime(1080 + this.boost * 2250, now, 0.04);
+      this.turboGain?.gain.setTargetAtTime(
+        overrun || load < 0.25 ? 0.0001 : s.turbo * this.boost * 0.022,
+        now,
+        0.04
+      );
 
       return { bovFired };
     }
@@ -1749,10 +1758,21 @@ export class EngineAudio {
       (1 + attackBoost * 0.55);
     this.engineLevel?.gain.setTargetAtTime(levelVal, now, 0.025);
 
-    const scFreq = s.supercharger > 0 ? Math.min(6200, Math.max(220, (rpm / 60) * 3.4 * 12)) : 900;
-    const scGainVal = s.supercharger > 0 ? s.supercharger * (0.25 + 0.75 * load) * rpmNorm * 0.13 : 0;
-    const turboFreq = 1700 + this.boost * 5800;
-    const turboGainVal = overrun ? 0.0001 : s.turbo * this.boost * 0.028 * (1 - this.coastCalm);
+    // 真实 2.4L IHI 双螺杆机械增压（地狱猫“猫叫”）：
+    // 皮带比 2.36:1 × 4 叶螺杆 => 主基频 rpm * 0.1573 Hz，标志性猫叫主峰在 2× (470~2050Hz)
+    // 真实旁通阀逻辑：松油/轻油打开泄压静音，深踩油门旁通阀关闭瞬间“呜——嗷————”涌出！
+    const scBaseFreq = s.supercharger > 0 ? Math.min(1150, Math.max(110, (rpm / 60) * 2.36 * 4)) : 400;
+    const scBypassClose = overrun ? 0 : Math.max(0, Math.min(1, (load - 0.16) / 0.65));
+    const scRpmEnv = Math.max(0, Math.min(1, (rpm - p.idleRpm * 1.15) / Math.max(1000, p.redlineRpm - p.idleRpm)));
+    const scGainVal =
+      s.supercharger > 0
+        ? s.supercharger * Math.pow(scBypassClose, 0.78) * (0.28 + 0.72 * Math.pow(scRpmEnv, 0.75)) * 0.34
+        : 0;
+
+    // 真实涡轮增压起压频段 1.08k~3.33kHz（告别 7500Hz 耳鸣高频尖叫）
+    const turboFreq = 1080 + this.boost * 2250;
+    const turboGainVal =
+      overrun || load < 0.25 ? 0.0001 : s.turbo * this.boost * 0.022 * (1 - this.coastCalm);
     const intakeGainVal = s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.2 * (1 - this.coastCalm);
 
     if (this.usingNativeIos) {
@@ -1771,7 +1791,7 @@ export class EngineAudio {
         csg: subAmount,
         ctf: turboFreq,
         ctg: turboGainVal,
-        cscf: scFreq,
+        cscf: scBaseFreq,
         cscg: scGainVal,
         cig: intakeGainVal,
         cp: cfg.popsEnabled
@@ -1779,7 +1799,7 @@ export class EngineAudio {
       return { bovFired };
     }
 
-    // 6. 进气 / 涡轮 / 机增（收油时立刻静音纯正弦涡轮啸叫，彻底杜绝喷气机降落音）
+    // 6. 进气 / 涡轮 / 机增（收油时立刻静音，地狱猫走真实 2× 猫叫主峰 + 带通共振）
     this.intakeFilter?.frequency.setTargetAtTime(Math.min(6200, Math.max(240, firingFreq * 4.5)), now, 0.03);
     this.intakeGain?.gain.setTargetAtTime(intakeGainVal, now, 0.03);
 
@@ -1787,9 +1807,11 @@ export class EngineAudio {
     this.turboGain?.gain.setTargetAtTime(turboGainVal, now, 0.03);
 
     if (s.supercharger > 0) {
-      this.scOsc?.frequency.setTargetAtTime(scFreq, now, 0.02);
-      this.scFilter?.frequency.setTargetAtTime(scFreq, now, 0.02);
-      this.scGain?.gain.setTargetAtTime(scGainVal, now, 0.03);
+      const scMainPeak = scBaseFreq * 2.0;
+      this.scOsc?.frequency.setTargetAtTime(scBaseFreq, now, 0.02);
+      this.scFilter?.frequency.setTargetAtTime(scMainPeak, now, 0.02);
+      this.scFilter?.Q.setTargetAtTime(2.4, now, 0.04);
+      this.scGain?.gain.setTargetAtTime(scGainVal * 0.85, now, 0.025);
     } else {
       this.scGain?.gain.setTargetAtTime(0, now, 0.03);
     }

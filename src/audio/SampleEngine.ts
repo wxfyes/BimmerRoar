@@ -320,8 +320,8 @@ export class SampleEngine {
         }
       }
 
-      // 动态变调率限幅防止过度失真；收紧平滑时间让升档掉转与降档补油更加干脆利落
-      const rate = Math.max(0.45, Math.min(2.0, clampedRpm / layer.rpm));
+      // 动态变调率限幅防止过度失真；放宽下限至 0.36 让超跑低怠速自然沉稳不卡音高
+      const rate = Math.max(0.36, Math.min(2.0, clampedRpm / layer.rpm));
       layer.source.playbackRate.setTargetAtTime(rate, now, 0.024);
 
       const g = Math.max(0.0001, w * trackWeight * layer.baseGain);
@@ -375,8 +375,8 @@ export class SampleEngine {
     this.presenceEQ.gain.setTargetAtTime(overrun ? -2.8 : 1.8, now, 0.045);
     this.bodyEQ.gain.setTargetAtTime(Math.max(-3.0, Math.min(3.5, lowShelfDb)), now, 0.035);
     this.filterNode.frequency.setTargetAtTime(Math.max(420, Math.min(8800, cutoffHz)), now, 0.03);
-    // 极低音量时直接真静音归 0（彻底消除 0 码静止残留底噪）
-    const outGain = masterLevel <= 0.0005 ? 0 : Math.min(0.76, masterLevel);
+    // 极低音量时直接真静音归 0（彻底消除 0 码静止残留底噪），放宽上限匹配 6 款超跑 -20dB 原始响度补偿
+    const outGain = masterLevel <= 0.0005 ? 0 : Math.min(1.15, masterLevel);
     this.outputNode.gain.setTargetAtTime(outGain, now, outGain === 0 ? 0.02 : 0.025);
   }
 

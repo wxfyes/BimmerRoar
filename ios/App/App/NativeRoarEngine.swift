@@ -238,6 +238,8 @@ struct CombustionPresetSpec {
     var bodyGain: Float = 4.2
     var throatFreq: Float = 235
     var throatGain: Float = 3.6
+    var halfOrder: Float = 0.35
+    var rolloff: Float = 1.2
 }
 
 // MARK: - 单次特效槽（回火放炮 / 起动马达 / BOV / 开机和弦）
@@ -332,10 +334,22 @@ final class NativeRoarEngine {
     private var rtMechEnv: Float = 0
     private var rtHarmPhaseA: Double = 0
     private var rtHarmPhaseB: Double = 0
+    private var rtHalfPhase: Double = 0
     private var rtSubPhase1: Double = 0
     private var rtSubPhase2: Double = 0
     private var rtTurboPhase: Double = 0
-    private var rtScPhase: Double = 0
+    private var rtScPhase1: Double = 0
+    private var rtScPhase2: Double = 0
+    private var rtScAirLp: Float = 0
+    private var rtScAirHp: Float = 0
+    private var rtScSmoothGain: Float = 0
+    // 不锈钢排气管尾段短反射腔体（11.3ms + 18.7ms 紧致金属反射，彻底消除干瘪合成感）
+    private var rtTailBuf1 = [Float](repeating: 0, count: 2048)
+    private var rtTailBuf2 = [Float](repeating: 0, count: 2048)
+    private var rtTailIdx1: Int = 0
+    private var rtTailIdx2: Int = 0
+    private var rtTailLp1: Float = 0
+    private var rtTailLp2: Float = 0
     private var rtCombLp = BiquadFilter()
     private var rtCombHp = BiquadFilter()
     private var rtCombBodyEq = BiquadFilter()
@@ -922,7 +936,7 @@ final class NativeRoarEngine {
             }
         }
 
-        let targetSampleOut: Float = (p.mode == .sample && p.running && p.sampleLevel > 0.0005) ? min(0.76, p.sampleLevel) : 0
+        let targetSampleOut: Float = (p.mode == .sample && p.running && p.sampleLevel > 0.0005) ? min(1.15, p.sampleLevel) : 0
         let dt = Float(1.0 / srDouble)
 
         // Combustion 块级预计算
@@ -1114,7 +1128,7 @@ final class NativeRoarEngine {
                 w = Float(sin(t * Double.pi * 0.5))
             }
 
-            let pitchRatio = max(0.45, min(2.0, rpm / layer.rpm))
+            let pitchRatio = max(0.36, min(2.0, rpm / layer.rpm))
             outRates[i] = (layer.sampleRate / srDouble) * pitchRatio
             outGains[i] = w * trackWeight * layer.baseGain
         }
@@ -1231,15 +1245,25 @@ final class NativeRoarEngine {
         rtDcX1 = shaped
         rtDcY1 = dcY
 
-        // 叠加上位点火阶次谐波基底（给油厚实、收油隐退，复刻 oscA/oscB）
+        // 叠加按车型 halfOrder / rolloff 定制的 5 阶气缸谐波基底（精准区分直六/五缸/十字V8/平面V8！）
         let firingHz = Double(max(12.0, (p.combRpm / 120.0) * Float(cyl)))
         let twoPiOverSr = (2.0 * Double.pi) / srDouble
+        rtHalfPhase += (firingHz * 0.5) * twoPiOverSr
+        if rtHalfPhase > 2.0 * Double.pi { rtHalfPhase -= 2.0 * Double.pi }
         rtHarmPhaseA += firingHz * twoPiOverSr
         if rtHarmPhaseA > 2.0 * Double.pi { rtHarmPhaseA -= 2.0 * Double.pi }
         rtHarmPhaseB += (firingHz * 1.004) * twoPiOverSr
         if rtHarmPhaseB > 2.0 * Double.pi { rtHarmPhaseB -= 2.0 * Double.pi }
-        let harmMix: Float = p.combOverrun ? 0.04 : 0.22
-        let harmSig = (Float(sin(rtHarmPhaseA)) * 0.55 + Float(sin(rtHarmPhaseA * 2.0)) * 0.28 + Float(sin(rtHarmPhaseB)) * 0.25) * harmMix
+
+        let halfW = max(0.0, min(0.9, rtCombSpec.halfOrder)) * 0.42
+        let highRoll = max(0.2, min(1.0, 1.38 - rtCombSpec.rolloff * 0.65))
+        let harmMix: Float = p.combOverrun ? 0.04 : 0.24
+        let h05 = Float(sin(rtHalfPhase)) * halfW
+        let h10 = Float(sin(rtHarmPhaseA)) * 0.50 + Float(sin(rtHarmPhaseB)) * 0.22
+        let h15 = Float(sin(rtHalfPhase * 3.0)) * halfW * 0.55
+        let h20 = Float(sin(rtHarmPhaseA * 2.0)) * (0.26 * highRoll)
+        let h30 = Float(sin(rtHarmPhaseA * 3.0)) * (0.14 * highRoll)
+        let harmSig = (h05 + h10 + h15 + h20 + h30) * harmMix
 
         // 完整 5 级排气音色链：动态 2 阶低通 -> BodyEQ -> ThroatEQ -> MidScoop (-2.8dB 去鼻音) -> 68Hz 高通
         var tone = rtCombLp.process(dcY + harmSig)
@@ -1247,6 +1271,22 @@ final class NativeRoarEngine {
         tone = rtCombThroatEq.process(tone)
         tone = rtCombMidScoop.process(tone)
         tone = rtCombHp.process(tone)
+
+        // 双延迟不锈钢排气管尾段紧致短反射（11.3ms + 18.7ms，无山洞感，显著增强真车排气金属腔体厚度）
+        let tLen1 = max(64, min(2040, Int(srDouble * 0.0113)))
+        let tLen2 = max(64, min(2040, Int(srDouble * 0.0187)))
+        let ref1 = rtTailBuf1[rtTailIdx1]
+        rtTailLp1 = ref1 * 0.45 + rtTailLp1 * 0.55
+        rtTailBuf1[rtTailIdx1] = tone + rtTailLp1 * 0.26
+        rtTailIdx1 = (rtTailIdx1 + 1) % tLen1
+
+        let ref2 = rtTailBuf2[rtTailIdx2]
+        rtTailLp2 = ref2 * 0.38 + rtTailLp2 * 0.62
+        rtTailBuf2[rtTailIdx2] = tone + rtTailLp2 * 0.22
+        rtTailIdx2 = (rtTailIdx2 + 1) % tLen2
+
+        let tailWet: Float = p.combOverrun ? 0.08 : 0.22
+        tone = tone * (1.0 - tailWet * 0.35) + (rtTailLp1 + rtTailLp2) * 0.5 * tailWet
 
         // 车载低音炮次谐波
         rtSubPhase1 += Double(p.combSubFreq) * twoPiOverSr
@@ -1256,23 +1296,45 @@ final class NativeRoarEngine {
         if rtSubPhase2 > 2.0 * Double.pi { rtSubPhase2 -= 2.0 * Double.pi }
         let subSig = (Float(sin(rtSubPhase1)) + Float(sin(rtSubPhase2)) * 0.42) * rtCombSmoothSub
 
-        // 涡轮 / 机械增压 / 进气声
+        // 涡轮增压 / 地狱猫 2.4L IHI 双螺杆真实“猫叫” / 进气声
         var auxSig: Float = 0
-        if p.combTurboGain > 0.001 {
+        if p.combTurboGain > 0.0005 {
             rtTurboPhase += Double(p.combTurboFreq) * twoPiOverSr
             if rtTurboPhase > 2.0 * Double.pi { rtTurboPhase -= 2.0 * Double.pi }
-            auxSig += Float(sin(rtTurboPhase)) * p.combTurboGain
-        }
-        if p.combScGain > 0.001 {
-            rtScPhase += Double(p.combScFreq) * twoPiOverSr
-            if rtScPhase > 2.0 * Double.pi { rtScPhase -= 2.0 * Double.pi }
-            auxSig += Float(sin(rtScPhase) * 0.7 + sin(rtScPhase * 2.0) * 0.3) * p.combScGain
-        }
-        if p.combIntakeGain > 0.001 {
-            auxSig += (nextRandFloat() * 2.0 - 1.0) * p.combIntakeGain * 0.28
+            // 柔和增压叶轮音 + 少量高频进气增压气流，告别刺耳纯正弦耳鸣
+            let tAir = (nextRandFloat() * 2.0 - 1.0) * 0.35
+            auxSig += (Float(sin(rtTurboPhase)) * 0.72 + tAir) * p.combTurboGain
         }
 
-        return tone * rtCombSmoothLevel * 0.65 + subSig + auxSig
+        // 平滑跟踪旁通阀猫叫增益（踩油门秒涌、松油干脆泄压归零）
+        rtScSmoothGain += (p.combScGain - rtScSmoothGain) * 0.0025
+        if rtScSmoothGain > 0.0005 {
+            let scF = Double(max(100.0, min(1200.0, p.combScFreq)))
+            rtScPhase1 += scF * twoPiOverSr
+            if rtScPhase1 > 2.0 * Double.pi { rtScPhase1 -= 2.0 * Double.pi }
+            // 双螺杆副转子极微失谐（×1.0035）营造真实金属咬合宽阔感，彻底去掉单调电子蜂鸣感
+            rtScPhase2 += (scF * 1.0035) * twoPiOverSr
+            if rtScPhase2 > 2.0 * Double.pi { rtScPhase2 -= 2.0 * Double.pi }
+
+            // 1× 浑厚底色 (24%) + 2× 地狱猫标志性猫叫主峰 470~2050Hz (58%) + 3× 高转撕裂泛音 (18%)
+            let sc1 = Float(sin(rtScPhase1)) * 0.24
+            let sc2 = (Float(sin(rtScPhase1 * 2.0)) * 0.62 + Float(sin(rtScPhase2 * 2.0)) * 0.38) * 0.58
+            let sc3 = Float(sin(rtScPhase1 * 3.0)) * 0.18
+
+            // 跟踪 2× 主峰的带通机械进气涡流嘶嘶声（真实机械增压进气箱质感）
+            let wAir = nextRandFloat() * 2.0 - 1.0
+            let airCut = min(0.65, max(0.06, Float((2.0 * Double.pi * scF * 2.1) / srDouble)))
+            rtScAirLp += airCut * (wAir - rtScAirLp)
+            rtScAirHp += (airCut * 0.42) * (rtScAirLp - rtScAirHp)
+            let scTurbulence = (rtScAirLp - rtScAirHp) * 0.22
+
+            auxSig += (sc1 + sc2 + sc3 + scTurbulence) * rtScSmoothGain
+        }
+        if p.combIntakeGain > 0.001 {
+            auxSig += (nextRandFloat() * 2.0 - 1.0) * p.combIntakeGain * 0.26
+        }
+
+        return tone * rtCombSmoothLevel * 0.68 + subSig + auxSig
     }
 
     @inline(__always)

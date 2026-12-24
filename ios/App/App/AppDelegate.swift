@@ -357,6 +357,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
                 spec.bodyGain = Float(asDouble(comb["bodyGain"], 4.2))
                 spec.throatFreq = Float(asDouble(comb["throatFreq"], 235))
                 spec.throatGain = Float(asDouble(comb["throatGain"], 3.6))
+                spec.halfOrder = Float(asDouble(comb["halfOrder"], 0.35))
+                spec.rolloff = Float(asDouble(comb["rolloff"], 1.2))
                 NativeRoarEngine.shared.setCombustionPreset(spec)
             }
 

@@ -3,6 +3,18 @@
  "name": "turbos-recorded",
  "loops": [
   {
+   "file": "off_2000.wav",
+   "rpm": 2000,
+   "layer": "on",
+   "gain": 1.38
+  },
+  {
+   "file": "off_3000.wav",
+   "rpm": 3000,
+   "layer": "on",
+   "gain": 1.32
+  },
+  {
    "file": "on_4000.wav",
    "rpm": 4000,
    "layer": "on",
