@@ -86,17 +86,18 @@ export const CAR_PRESETS: CarPreset[] = [
       lope: 0.16,
       gain: 1.08,
       pulse: {
-        gains: [1, 0.94, 1, 0.94, 1, 0.94, 1, 0.94, 1, 0.94, 1, 0.94],
-        offsets: [0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5],
-        roughness: 0.18,
-        width: 1.04,
-        noise: 0.22,
+        // V12 两侧六缸排气管交错律动，彻底打破平滑纯音飞机感
+        gains: [1, 0.78, 0.94, 0.72, 1, 0.8, 0.92, 0.74, 1, 0.78, 0.94, 0.72],
+        offsets: [0, 8, -5, 7, -4, 6, 0, -6, 5, -7, 4, -5],
+        roughness: 0.26,
+        width: 1.08,
+        noise: 0.24,
         crackle: 0.85,
         pipes: [
-          [2.38, 0.56],
-          [1.32, 0.36]
+          [2.38, 0.54],
+          [1.32, 0.34]
         ],
-        direct: 0.46,
+        direct: 0.48,
         mech: 0.06
       }
     }
@@ -135,17 +136,18 @@ export const CAR_PRESETS: CarPreset[] = [
       lope: 0.2,
       gain: 1.08,
       pulse: {
-        gains: [1, 0.95, 1, 0.95, 1, 0.95],
-        offsets: [0, 8, -4, 6, -3, 5],
-        roughness: 0.2,
-        width: 1.06,
+        // 保时捷水平对置 3+3 缸独有干脆错落咬合感
+        gains: [1, 0.76, 0.94, 0.72, 0.98, 0.78],
+        offsets: [0, 14, -7, 11, -5, 9],
+        roughness: 0.28,
+        width: 1.12,
         noise: 0.22,
         crackle: 0.5,
         pipes: [
-          [2.22, 0.54],
-          [1.24, 0.36]
+          [2.22, 0.52],
+          [1.24, 0.34]
         ],
-        direct: 0.48,
+        direct: 0.5,
         mech: 0.07
       }
     }
@@ -184,17 +186,17 @@ export const CAR_PRESETS: CarPreset[] = [
       lope: 0.26,
       gain: 1.08,
       pulse: {
-        gains: [1, 0.88, 1, 0.9, 1, 0.88, 1, 0.9],
-        offsets: [0, 4, -3, 4, -3, 4, 0, -2],
-        roughness: 0.24,
-        width: 1.14,
+        gains: [1, 0.72, 0.96, 0.76, 1, 0.74, 0.94, 0.78],
+        offsets: [0, 9, -6, 8, -5, 7, -4, -6],
+        roughness: 0.3,
+        width: 1.16,
         noise: 0.24,
         crackle: 0.92,
         pipes: [
-          [2.36, 0.56],
-          [1.28, 0.38]
+          [2.36, 0.54],
+          [1.28, 0.36]
         ],
-        direct: 0.45,
+        direct: 0.48,
         mech: 0.05
       }
     }
@@ -233,17 +235,17 @@ export const CAR_PRESETS: CarPreset[] = [
       lope: 0.2,
       gain: 1.08,
       pulse: {
-        gains: [1, 0.94, 1, 0.94, 1, 0.94, 1, 0.94],
-        offsets: [0, 3, -2, 3, -2, 3, 0, -2],
-        roughness: 0.22,
-        width: 1.02,
+        gains: [1, 0.78, 0.95, 0.74, 1, 0.76, 0.92, 0.78],
+        offsets: [0, 7, -5, 6, -4, 7, -3, -5],
+        roughness: 0.28,
+        width: 1.08,
         noise: 0.22,
         crackle: 0.88,
         pipes: [
-          [2.26, 0.54],
-          [1.24, 0.36]
+          [2.26, 0.52],
+          [1.24, 0.34]
         ],
-        direct: 0.46,
+        direct: 0.5,
         mech: 0.06
       }
     }
@@ -282,17 +284,18 @@ export const CAR_PRESETS: CarPreset[] = [
       lope: 0.22,
       gain: 1.08,
       pulse: {
-        gains: [1, 0.9, 1, 0.92, 1, 0.88, 1, 0.92, 1, 0.9],
-        offsets: [0, 10, 0, 10, 0, 10, 0, 10, 0, 10],
-        roughness: 0.22,
-        width: 1.05,
+        // V10 标志性 5+5 奇数歌剧错拍声线，一听即辨
+        gains: [1, 0.74, 0.96, 0.78, 0.92, 0.7, 0.98, 0.76, 0.94, 0.74],
+        offsets: [0, 14, -6, 12, -8, 10, -5, 13, -7, 9],
+        roughness: 0.28,
+        width: 1.1,
         noise: 0.22,
         crackle: 0.78,
         pipes: [
-          [2.28, 0.56],
-          [1.26, 0.36]
+          [2.28, 0.54],
+          [1.26, 0.34]
         ],
-        direct: 0.46,
+        direct: 0.48,
         mech: 0.06
       }
     }
@@ -331,17 +334,18 @@ export const CAR_PRESETS: CarPreset[] = [
       lope: 0.3,
       gain: 1.08,
       pulse: {
-        gains: [1, 0.9, 1, 0.9, 1, 0.9],
-        offsets: [0, 12, -5, 10, -4, 12],
-        roughness: 0.26,
-        width: 1.22,
+        // 保时捷 911 Turbo S 参照 M4/M5 紧致错落标尺，彻底无飞机音
+        gains: [1, 0.76, 0.96, 0.74, 0.94, 0.78],
+        offsets: [0, 18, -8, 15, -6, 16],
+        roughness: 0.3,
+        width: 1.2,
         noise: 0.24,
         crackle: 0.82,
         pipes: [
-          [2.48, 0.58],
-          [1.38, 0.4]
+          [2.44, 0.54],
+          [1.34, 0.36]
         ],
-        direct: 0.42,
+        direct: 0.46,
         mech: 0.05
       }
     }

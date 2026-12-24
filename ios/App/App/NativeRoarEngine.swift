@@ -616,9 +616,10 @@ final class NativeRoarEngine {
         enqueueOneShot(samples: samples, rate: adjRate, gain: gain)
     }
 
+    /// 真实短促干脆的涡轮泄压阀（0.15s "呲-嚓-嚓" 3连微颤振，彻底告别 0.42s 飞机降落长滑音！）
     func triggerBlowOff(strength: Float) {
         let sr = activeSampleRate
-        let dur = 0.36
+        let dur = 0.16
         let count = Int(sr * dur)
         var buf = [Float](repeating: 0, count: count)
         var bpLp: Float = 0
@@ -628,14 +629,16 @@ final class NativeRoarEngine {
             let t = Double(i) / sr
             rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
             let w = (Float(rng & 0xFFFF) / 32768.0) - 1.0
-            let freq = Float(3600.0 * pow(0.32, t / dur))
-            let a = min(0.75, max(0.05, (2.0 * Float.pi * freq) / Float(sr)))
+            let freq: Float = 2600.0
+            let a = min(0.75, max(0.08, (2.0 * Float.pi * freq) / Float(sr)))
             bpLp += a * (w - bpLp)
-            bpHp += (a * 0.45) * (bpLp - bpHp)
-            let env = Float(min(1.0, t / 0.025) * exp(-t / 0.14))
-            buf[i] = (bpLp - bpHp) * env * 1.2
+            bpHp += (a * 0.55) * (bpLp - bpHp)
+            // 26Hz 短促 3 连气阀颤振包络 ("tss-ts-ts")，完全不像飞机下滑音
+            let flutter = 0.55 + 0.45 * cos(2.0 * Double.pi * 26.0 * t)
+            let env = Float(min(1.0, t / 0.008) * exp(-t / 0.052) * flutter)
+            buf[i] = (bpLp - bpHp) * env * 1.15
         }
-        enqueueOneShot(samples: buf, rate: 1.0, gain: max(0.05, min(0.45, strength)))
+        enqueueOneShot(samples: buf, rate: 1.0, gain: max(0.05, min(0.38, strength)))
     }
 
     func playStarter(cylinders: Int) {
@@ -1192,10 +1195,11 @@ final class NativeRoarEngine {
                 rtPulseSlot = (slot + 1) % 16
 
                 if p.combOverrun {
-                    // 真油车收油反拖：脉冲更短脆 (0.78x) 且带自然不规则强弱起伏，颗粒感分明，彻底告别飞机降落长鸣！
+                    // 真油车收油断油反拖：用非均匀强弱节拍打破 8~12 缸高频连续纯音，呈现真实浑厚的“咕噜-突-突”气缸反拖颗粒，彻底零飞机音！
                     let r = nextRandFloat()
-                    let pw: Float = 0.52 + r * 0.44
-                    rtPulses[slot] = PulseVoice(active: true, age: 0, tau: baseTau * 0.78, amp: cylGain * pw, noise: 0.05)
+                    let isAccent = (c % 2 == 0 && r > 0.35) || r > 0.72
+                    let pw: Float = isAccent ? (0.72 + r * 0.34) : (0.22 + r * 0.18)
+                    rtPulses[slot] = PulseVoice(active: true, age: 0, tau: baseTau * (isAccent ? 0.88 : 0.62), amp: cylGain * pw, noise: isAccent ? 0.08 : 0.02)
                     if p.combPopsEnabled && nextRandFloat() < 0.065 * rtCombSpec.crackle {
                         let bSlot = (slot + 1) % 16
                         rtPulseSlot = bSlot
@@ -1260,7 +1264,7 @@ final class NativeRoarEngine {
         rtDcX1 = shaped
         rtDcY1 = dcY
 
-        // 回归 v1.4.1 最纯净紧致的 1×/2× 谐波基底（彻底去掉发虚的 0.5× 半阶正弦）；收油掐断平滑正弦 (0.02) 消灭飞机长鸣！
+        // 回归 v1.4.1 最纯净紧致的 1×/2× 谐波基底；收油时彻底归零平滑正弦 (0.0)，杜绝任何飞机降落下滑纯音！
         let firingHz = Double(max(12.0, (p.combRpm / 120.0) * Float(cyl)))
         let twoPiOverSr = (2.0 * Double.pi) / srDouble
         rtHarmPhaseA += firingHz * twoPiOverSr
@@ -1269,7 +1273,7 @@ final class NativeRoarEngine {
         if rtHarmPhaseB > 2.0 * Double.pi { rtHarmPhaseB -= 2.0 * Double.pi }
 
         let highRoll = max(0.35, min(1.0, 1.38 - rtCombSpec.rolloff * 0.58))
-        let harmMix: Float = p.combOverrun ? 0.02 : 0.22
+        let harmMix: Float = p.combOverrun ? 0.0 : 0.22
         let h10 = Float(sin(rtHarmPhaseA)) * 0.56 + Float(sin(rtHarmPhaseB)) * 0.25
         let h20 = Float(sin(rtHarmPhaseA * 2.0)) * (0.28 * highRoll)
         let harmSig = (h10 + h20) * harmMix

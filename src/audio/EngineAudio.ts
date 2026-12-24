@@ -776,7 +776,7 @@ export class EngineAudio {
 
     if (ctx.audioWorklet) {
       try {
-        const workletUrl = isNativeIosApp() ? '/worklets/engine-processor.js' : '/worklets/engine-processor.js?v=3';
+        const workletUrl = isNativeIosApp() ? '/worklets/engine-processor.js' : '/worklets/engine-processor.js?v=5';
         await ctx.audioWorklet.addModule(workletUrl);
         this.workletNode = new AudioWorkletNode(ctx, 'engine-processor', {
           numberOfInputs: 0,
@@ -1318,22 +1318,26 @@ export class EngineAudio {
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
 
+    // 真实短促干脆的 0.16s 涡轮泄压“呲-嚓”气阀声（彻底告别 0.42s 滑频飞机降落音！）
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.Q.value = 4.2;
-    bp.frequency.setValueAtTime(3800, now);
-    bp.frequency.exponentialRampToValueAtTime(1200, now + 0.36);
+    bp.Q.value = 3.2;
+    bp.frequency.setValueAtTime(2650, now);
+    bp.frequency.linearRampToValueAtTime(2200, now + 0.15);
 
     const g = this.ctx.createGain();
+    const peak = Math.min(0.36, strength * 0.34);
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(Math.min(0.45, strength * 0.42), now + 0.03);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    g.gain.linearRampToValueAtTime(peak, now + 0.012);
+    g.gain.linearRampToValueAtTime(peak * 0.35, now + 0.048);
+    g.gain.linearRampToValueAtTime(peak * 0.72, now + 0.078);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
 
     src.connect(bp);
     bp.connect(g);
     g.connect(this.mainComp);
     src.start(now);
-    src.stop(now + 0.44);
+    src.stop(now + 0.17);
   }
 
   /** ZF 8AT / M DCT / DSG 高负载升档紧致低沉换挡冲击声（Shift Thump，非炸街放炮） */
@@ -1811,15 +1815,15 @@ export class EngineAudio {
       this.workletNode.parameters.get('overrun')?.setTargetAtTime(overrun ? 1 : 0, now, 0.02);
     }
 
-    // 2. 谐波振荡器（关键：收油滑行时彻底压低连续死板振荡器，让真实气缸反拖脉冲主导，杜绝“飞机长鸣”）
+    // 2. 谐波振荡器（收油滑行时彻底静音连续平滑振荡器，杜绝高缸数平滑滑频变成飞机降落长鸣！）
     const baseFreq = Math.max(4, rpm / 120);
     this.oscA?.frequency.setTargetAtTime(baseFreq, now, 0.015);
     this.oscB?.frequency.setTargetAtTime(baseFreq * 1.004, now, 0.015);
     const baseOscMix = this.workletReady ? 0.24 : 0.98;
-    const coastOscMix = this.workletReady ? baseOscMix * (1 - this.coastCalm * 0.92) : baseOscMix * (1 - this.coastCalm * 0.55);
-    this.oscMix?.gain.setTargetAtTime(Math.max(0.01, coastOscMix), now, 0.035);
-    // 收油时同步压低混响湿声，让反拖颗粒感紧致干脆不糊成机舱嗡嗡声
-    this.wetGain?.gain.setTargetAtTime(s.exhaustIR.wet * (1 - this.coastCalm * 0.62), now, 0.04);
+    const coastOscMix = this.workletReady ? baseOscMix * (1 - this.coastCalm * 0.99) : baseOscMix * (1 - this.coastCalm * 0.72);
+    this.oscMix?.gain.setTargetAtTime(Math.max(0.001, coastOscMix), now, 0.025);
+    // 收油时大幅压低卷积混响湿声，让反拖颗粒干脆利落绝不糊成机舱嗡鸣
+    this.wetGain?.gain.setTargetAtTime(s.exhaustIR.wet * (1 - this.coastCalm * 0.78), now, 0.03);
 
     // 3. 给油/收油低通截止（收油保留 60%~72% 饱满沉稳发动机反拖底声，只柔和收暗高频锋芒，彻底杜绝收油静音断层！）
     const rpmCurve = Math.pow(rpmNorm, cls.rpmExp);
@@ -1843,8 +1847,10 @@ export class EngineAudio {
       )
     );
     this.onExhaust?.frequency.setTargetAtTime(onCutoff, now, 0.025);
-    this.onExhaust?.Q.setTargetAtTime(s.resonance * (1 - this.cruiseCalm * 0.25) * (1 - this.coastCalm * 0.35), now, 0.04);
-    this.offExhaust?.frequency.setTargetAtTime(Math.max(480, onCutoff * 0.72), now, 0.03);
+    // 收油瞬间拉平滤波器 Q 值 (0.72)，彻底消灭高 Q 扫频哨音
+    const targetQ = overrun ? 0.72 : s.resonance * (1 - this.cruiseCalm * 0.25);
+    this.onExhaust?.Q.setTargetAtTime(targetQ, now, 0.035);
+    this.offExhaust?.frequency.setTargetAtTime(Math.max(480, onCutoff * 0.68), now, 0.03);
     this.harshCutLP?.frequency.setTargetAtTime(Math.max(950, 5400 * toneScale * valveCutoffScale), now, 0.05);
 
     const mix = overrun ? 0.14 : Math.max(0.24, Math.min(1, 0.34 + load * 0.66));
@@ -1852,10 +1858,11 @@ export class EngineAudio {
     this.offGain?.gain.setTargetAtTime(Math.cos((Math.PI / 2) * mix), now, 0.03);
 
     const firingFreq = (rpm / 120) * p.cylinders;
-    // 彻底关闭收油持续三角波，避免高速滑行时发出像飞机降落一样的长鸣嗡嗡声
+    // 彻底关闭收油持续三角波，并在收油瞬间反向挖空 firingEQ (-3.0 dB) 彻底掐断飞机降落单音滑啸！
     this.burbleGain?.gain.setTargetAtTime(0.0001, now, 0.03);
 
     this.firingEQ?.frequency.setTargetAtTime(Math.max(48, Math.min(1600, firingFreq)), now, 0.02);
+    this.firingEQ?.gain.setTargetAtTime(overrun ? -3.0 : 3.2, now, 0.04);
 
     // 4. 车载低音炮次谐波通道（大幅克制以适应宝马座椅低音炮，静止和滑行时主动收敛杜绝嗡嗡噪音）
     let subFreq = firingFreq;
