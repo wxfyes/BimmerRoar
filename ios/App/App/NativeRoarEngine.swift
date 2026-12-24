@@ -32,6 +32,88 @@ final class RealtimeLock {
     }
 }
 
+// MARK: - 标准 Audio EQ Cookbook 2 阶 Biquad 滤波器（与 WebAudio BiquadFilterNode 数学公式 100% 一致）
+private struct BiquadFilter {
+    var b0: Float = 1
+    var b1: Float = 0
+    var b2: Float = 0
+    var a1: Float = 0
+    var a2: Float = 0
+    var z1: Float = 0
+    var z2: Float = 0
+
+    mutating func reset() {
+        z1 = 0
+        z2 = 0
+    }
+
+    @inline(__always)
+    mutating func process(_ x: Float) -> Float {
+        let y = b0 * x + z1
+        z1 = b1 * x - a1 * y + z2
+        z2 = b2 * x - a2 * y
+        // 防止非正规数导致 CPU 飙升
+        if !z1.isFinite { z1 = 0 }
+        if !z2.isFinite { z2 = 0 }
+        return y
+    }
+
+    mutating func setHighPass(freq: Float, q: Float, sr: Float) {
+        let f = max(15.0, min(sr * 0.45, freq))
+        let w0 = 2.0 * Float.pi * f / sr
+        let cosW = cos(w0)
+        let alpha = sin(w0) / (2.0 * max(0.1, q))
+        let a0 = 1.0 + alpha
+        b0 = ((1.0 + cosW) * 0.5) / a0
+        b1 = -(1.0 + cosW) / a0
+        b2 = ((1.0 + cosW) * 0.5) / a0
+        a1 = (-2.0 * cosW) / a0
+        a2 = (1.0 - alpha) / a0
+    }
+
+    mutating func setLowPass(freq: Float, q: Float, sr: Float) {
+        let f = max(40.0, min(sr * 0.45, freq))
+        let w0 = 2.0 * Float.pi * f / sr
+        let cosW = cos(w0)
+        let alpha = sin(w0) / (2.0 * max(0.1, q))
+        let a0 = 1.0 + alpha
+        b0 = ((1.0 - cosW) * 0.5) / a0
+        b1 = (1.0 - cosW) / a0
+        b2 = ((1.0 - cosW) * 0.5) / a0
+        a1 = (-2.0 * cosW) / a0
+        a2 = (1.0 - alpha) / a0
+    }
+
+    mutating func setLowShelf(freq: Float, gainDb: Float, sr: Float) {
+        let f = max(25.0, min(sr * 0.45, freq))
+        let A = pow(10.0, gainDb / 40.0)
+        let w0 = 2.0 * Float.pi * f / sr
+        let cosW = cos(w0)
+        let sinW = sin(w0)
+        let twoSqrtAAlpha = 2.0 * sqrt(A) * (sinW / sqrt(2.0))
+        let a0 = (A + 1.0) + (A - 1.0) * cosW + twoSqrtAAlpha
+        b0 = (A * ((A + 1.0) - (A - 1.0) * cosW + twoSqrtAAlpha)) / a0
+        b1 = (2.0 * A * ((A - 1.0) - (A + 1.0) * cosW)) / a0
+        b2 = (A * ((A + 1.0) - (A - 1.0) * cosW - twoSqrtAAlpha)) / a0
+        a1 = (-2.0 * ((A - 1.0) + (A + 1.0) * cosW)) / a0
+        a2 = ((A + 1.0) + (A - 1.0) * cosW - twoSqrtAAlpha) / a0
+    }
+
+    mutating func setPeaking(freq: Float, q: Float, gainDb: Float, sr: Float) {
+        let f = max(30.0, min(sr * 0.45, freq))
+        let A = pow(10.0, gainDb / 40.0)
+        let w0 = 2.0 * Float.pi * f / sr
+        let cosW = cos(w0)
+        let alpha = sin(w0) / (2.0 * max(0.2, q))
+        let a0 = 1.0 + alpha / A
+        b0 = (1.0 + alpha * A) / a0
+        b1 = (-2.0 * cosW) / a0
+        b2 = (1.0 - alpha * A) / a0
+        a1 = (-2.0 * cosW) / a0
+        a2 = (1.0 - alpha / A) / a0
+    }
+}
+
 // MARK: - 采样包 JSON 模型
 private struct SampleLoopManifestItem: Decodable {
     let file: String
@@ -152,6 +234,10 @@ struct CombustionPresetSpec {
     var pipeFb1: Float = 0.52
     var pipeLen2: Float = 1.25
     var pipeFb2: Float = 0.36
+    var bodyFreq: Float = 118
+    var bodyGain: Float = 4.2
+    var throatFreq: Float = 235
+    var throatGain: Float = 3.6
 }
 
 // MARK: - 单次特效槽（回火放炮 / 起动马达 / BOV / 开机和弦）
@@ -172,17 +258,16 @@ private struct PulseVoice {
     var noise: Float = 0
 }
 
-// MARK: - 宝马 i3 原生高保真声浪引擎（完全脱离 WKWebView，锁屏/后台/CarPlay/汽水音乐 100% 稳定混音）
+// MARK: - 宝马 i3 原生高保真立体声声浪引擎（零削波失真、动态硬件采样率对齐、锁屏/CarPlay/汽水音乐 100% 稳定混音）
 final class NativeRoarEngine {
 
     static let shared = NativeRoarEngine()
 
     private let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
-    private let eqNode = AVAudioUnitEQ(numberOfBands: 4)
-    private let engineSampleRate: Double = 48000.0
+    private var activeSampleRate: Double = 48000.0
     private var graphBuilt = false
-    private var isEngineRunning = false
+    private var configObserverRegistered = false
 
     private let stateLock = RealtimeLock()
     private let loadQueue = DispatchQueue(label: "com.bimmer.roar.sampleload", qos: .userInitiated)
@@ -191,7 +276,6 @@ final class NativeRoarEngine {
     private var packCache: [String: LoadedSamplePack] = [:]
     private var popSamples: [[Float]] = []
     private var popSampleRates: [Double] = []
-    private var popsLoaded = false
 
     // 主线程写入、音频线程 tryLock 读取的共享目标状态
     private var sharedParams = NativeAudioFrameParams()
@@ -201,7 +285,7 @@ final class NativeRoarEngine {
     private var sharedCombGeneration: Int = 0
     private var pendingOneShots: [(samples: [Float], rate: Double, gain: Float)] = []
 
-    // 以下状态仅由音频实时渲染线程独占访问（无锁零开销）
+    // 以下状态仅由音频实时渲染线程独占访问（无锁零分配）
     private var rtParams = NativeAudioFrameParams()
     private var rtPack: LoadedSamplePack?
     private var rtPackGeneration: Int = -1
@@ -216,7 +300,18 @@ final class NativeRoarEngine {
     private var rtSmoothMasterVol: Float = 0
     private var rtSmoothSpeedBoost: Float = 1.0
 
-    // 物理逐缸引擎实时状态
+    // Sample 模式 4 级高保真内部 Biquad（完全复刻 SampleEngine.ts，先滤波再输出，0 拉链杂音）
+    private var rtSampleHp = BiquadFilter()
+    private var rtSampleLowShelf = BiquadFilter()
+    private var rtSamplePresence = BiquadFilter()
+    private var rtSampleLp = BiquadFilter()
+    private var rtSmoothHpHz: Float = 78
+    private var rtSmoothLsDb: Float = 0
+    private var rtSmoothPrDb: Float = 1.8
+    private var rtSmoothCutHz: Float = 4000
+    private var rtFilterUpdateCounter: Int = 0
+
+    // Combustion 物理逐缸引擎实时状态 + 完整 5 级 Biquad 音色链
     private var rtCombSpec = CombustionPresetSpec()
     private var rtCombGeneration: Int = -1
     private var rtTheta: Float = 0
@@ -235,11 +330,18 @@ final class NativeRoarEngine {
     private var rtDcX1: Float = 0
     private var rtDcY1: Float = 0
     private var rtMechEnv: Float = 0
+    private var rtHarmPhaseA: Double = 0
+    private var rtHarmPhaseB: Double = 0
     private var rtSubPhase1: Double = 0
     private var rtSubPhase2: Double = 0
     private var rtTurboPhase: Double = 0
     private var rtScPhase: Double = 0
-    private var rtCombLpState: Float = 0
+    private var rtCombLp = BiquadFilter()
+    private var rtCombHp = BiquadFilter()
+    private var rtCombBodyEq = BiquadFilter()
+    private var rtCombThroatEq = BiquadFilter()
+    private var rtCombMidScoop = BiquadFilter()
+    private var rtCombSmoothCut: Float = 1600
     private var rtCombSmoothLevel: Float = 0
     private var rtCombSmoothSub: Float = 0
 
@@ -256,73 +358,139 @@ final class NativeRoarEngine {
     private var rtJetAirLp: Float = 0
     private var rtJetAirHp: Float = 0
 
+    // 透明母带包络压缩/限幅器（替代 tanh 削波失真，彻底还原清澈宝马车载大音响听感！）
+    private var rtCompEnv: Float = 0
+    private var rtLimiterEnv: Float = 0
+
+    // 极微立体声座舱扩展延迟（0.25ms 左右微差，避免宝马环绕车机把单声道全挤进中置单喇叭）
+    private var rtStereoDelay = [Float](repeating: 0, count: 32)
+    private var rtStereoIdx: Int = 0
+
     // 单次音效池 & 伪随机数状态
     private var rtOneShots = [OneShotVoice](repeating: OneShotVoice(), count: 8)
     private var rtOneShotSlot: Int = 0
     private var rtRng: UInt32 = 0x12345678
 
-    // EQ 节流状态（主线程调用）
-    private var lastEqHp: Float = -1
-    private var lastEqLowShelf: Float = -99
-    private var lastEqPresence: Float = -99
-    private var lastEqCutoff: Float = -1
-
     private init() {
         preloadRealPopsAsync()
+        registerEngineConfigurationObserver()
     }
 
-    // MARK: - 构建固定音频图（仅一次，永不重建，彻底杜绝切换咔哒声）
-    private func buildGraphIfNeeded() {
-        if graphBuilt { return }
+    private func registerEngineConfigurationObserver() {
+        if configObserverRegistered { return }
+        configObserverRegistered = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleEngineConfigChange(_:)),
+            name: .AVAudioEngineConfigurationChange,
+            object: engine
+        )
+    }
 
+    @objc private func handleEngineConfigChange(_ notification: Notification) {
+        // 当连接/断开无线 CarPlay 或切换蓝牙车机导致硬件采样率/通道变化时，自动对齐新硬件格式无感重建！
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            let wasRunning = self.sharedParams.running
+            self.stateLock.unlock()
+
+            self.rebuildGraphForCurrentHardware()
+            if wasRunning {
+                self.startEngineSafely()
+            }
+        }
+    }
+
+    // MARK: - 按当前硬件真实采样率构建固定立体声音频图（直接连 mainMixerNode，0 外部 EQ 拉链杂音）
+    private func resolveHardwareSampleRate() -> Double {
+        let sessionSr = AVAudioSession.sharedInstance().sampleRate
+        if sessionSr >= 22050.0 && sessionSr <= 96000.0 {
+            return sessionSr
+        }
+        let hwSr = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        if hwSr >= 22050.0 && hwSr <= 96000.0 {
+            return hwSr
+        }
+        return 48000.0
+    }
+
+    private func buildGraphIfNeeded() {
+        let targetSr = resolveHardwareSampleRate()
+        if graphBuilt && abs(targetSr - activeSampleRate) < 1.0 {
+            return
+        }
+        rebuildGraphForCurrentHardware()
+    }
+
+    private func rebuildGraphForCurrentHardware() {
+        if engine.isRunning {
+            engine.stop()
+        }
+        if let oldSrc = sourceNode {
+            engine.detach(oldSrc)
+            sourceNode = nil
+        }
+        engine.reset()
+
+        let sr = resolveHardwareSampleRate()
+        activeSampleRate = sr
+
+        // 重置内部 Biquad 状态并按新采样率初始化系数
+        let srF = Float(sr)
+        rtSampleHp.reset(); rtSampleHp.setHighPass(freq: rtSmoothHpHz, q: 0.7, sr: srF)
+        rtSampleLowShelf.reset(); rtSampleLowShelf.setLowShelf(freq: 135, gainDb: rtSmoothLsDb, sr: srF)
+        rtSamplePresence.reset(); rtSamplePresence.setPeaking(freq: 1650, q: 0.85, gainDb: rtSmoothPrDb, sr: srF)
+        rtSampleLp.reset(); rtSampleLp.setLowPass(freq: rtSmoothCutHz, q: 0.65, sr: srF)
+
+        rtCombHp.reset(); rtCombHp.setHighPass(freq: 68, q: 0.7, sr: srF)
+        rtCombLp.reset(); rtCombLp.setLowPass(freq: rtCombSmoothCut, q: 0.95, sr: srF)
+        rtCombBodyEq.reset(); rtCombBodyEq.setPeaking(freq: rtCombSpec.bodyFreq, q: 1.1, gainDb: rtCombSpec.bodyGain, sr: srF)
+        rtCombThroatEq.reset(); rtCombThroatEq.setPeaking(freq: rtCombSpec.throatFreq, q: 1.4, gainDb: rtCombSpec.throatGain, sr: srF)
+        rtCombMidScoop.reset(); rtCombMidScoop.setPeaking(freq: 860, q: 0.85, gainDb: -2.8, sr: srF)
+        rtFilterUpdateCounter = 0
+
+        // 强制更新排气管延迟长度匹配当前硬件采样率
+        stateLock.lock()
+        sharedCombGeneration += 1
+        stateLock.unlock()
+
+        // 使用标准双声道立体声非交错格式，完美适配无线 CarPlay 与宝马多喇叭声场
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
-            sampleRate: engineSampleRate,
-            channels: 1,
+            sampleRate: sr,
+            channels: 2,
             interleaved: false
         ) else { return }
 
         let src = AVAudioSourceNode(format: format) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
             guard let self = self else { return noErr }
-            self.renderAudio(frameCount: Int(frameCount), audioBufferList: audioBufferList)
+            self.renderAudio(frameCount: Int(frameCount), audioBufferList: audioBufferList, srDouble: sr)
             return noErr
         }
         sourceNode = src
 
-        // 配置 4 段 EQ（复刻 SampleEngine.ts 经典宝马座舱去闷曲线）
-        let hp = eqNode.bands[0]
-        hp.filterType = .highPass
-        hp.frequency = 78
-        hp.bandwidth = 0.7
-        hp.bypass = false
-
-        let lowShelf = eqNode.bands[1]
-        lowShelf.filterType = .lowShelf
-        lowShelf.frequency = 135
-        lowShelf.gain = 0
-        lowShelf.bypass = false
-
-        let presence = eqNode.bands[2]
-        presence.filterType = .parametric
-        presence.frequency = 1650
-        presence.bandwidth = 1.0
-        presence.gain = 1.8
-        presence.bypass = false
-
-        let lp = eqNode.bands[3]
-        lp.filterType = .lowPass
-        lp.frequency = 8800
-        lp.bandwidth = 0.7
-        lp.bypass = false
-
         engine.attach(src)
-        engine.attach(eqNode)
-        engine.connect(src, to: eqNode, format: format)
-        engine.connect(eqNode, to: engine.mainMixerNode, format: format)
+        engine.connect(src, to: engine.mainMixerNode, format: format)
         engine.mainMixerNode.outputVolume = 1.0
         engine.prepare()
-
         graphBuilt = true
+    }
+
+    private func startEngineSafely() {
+        if !engine.isRunning {
+            do {
+                try engine.start()
+            } catch {
+                print("NativeRoarEngine start error: \(error)")
+                rebuildGraphForCurrentHardware()
+                do {
+                    try engine.start()
+                } catch {
+                    print("NativeRoarEngine retry start error: \(error)")
+                }
+            }
+        }
     }
 
     // MARK: - 启停控制
@@ -331,18 +499,7 @@ final class NativeRoarEngine {
         stateLock.lock()
         sharedParams.running = true
         stateLock.unlock()
-
-        if !engine.isRunning {
-            do {
-                try engine.start()
-                isEngineRunning = true
-            } catch {
-                print("NativeRoarEngine start error: \(error)")
-                rebuildAndRestart()
-            }
-        } else {
-            isEngineRunning = true
-        }
+        startEngineSafely()
     }
 
     func ensureRunningIfActive() {
@@ -352,15 +509,7 @@ final class NativeRoarEngine {
 
         guard shouldRun else { return }
         buildGraphIfNeeded()
-        if !engine.isRunning {
-            do {
-                try engine.start()
-                isEngineRunning = true
-            } catch {
-                print("NativeRoarEngine resume error: \(error)")
-                rebuildAndRestart()
-            }
-        }
+        startEngineSafely()
     }
 
     func stop() {
@@ -372,15 +521,13 @@ final class NativeRoarEngine {
         sharedParams.jetMasterGain = 0
         stateLock.unlock()
 
-        // 延后 120ms 暂停底层 AVAudioEngine，让音频平滑淡出归 0 避免断电咔哒声
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             guard let self = self else { return }
             self.stateLock.lock()
             let stillStopped = !self.sharedParams.running
             self.stateLock.unlock()
             if stillStopped && self.engine.isRunning {
                 self.engine.pause()
-                self.isEngineRunning = false
             }
         }
     }
@@ -390,32 +537,9 @@ final class NativeRoarEngine {
         let wasRunning = sharedParams.running
         stateLock.unlock()
 
-        if engine.isRunning {
-            engine.stop()
-        }
-        engine.reset()
-        graphBuilt = false
-        sourceNode = nil
-        isEngineRunning = false
-
+        rebuildGraphForCurrentHardware()
         if wasRunning {
             start()
-        }
-    }
-
-    private func rebuildAndRestart() {
-        if engine.isRunning {
-            engine.stop()
-        }
-        engine.reset()
-        graphBuilt = false
-        sourceNode = nil
-        buildGraphIfNeeded()
-        do {
-            try engine.start()
-            isEngineRunning = true
-        } catch {
-            print("NativeRoarEngine rebuild start error: \(error)")
         }
     }
 
@@ -466,98 +590,52 @@ final class NativeRoarEngine {
         stateLock.unlock()
     }
 
-    // MARK: - 高频实时帧更新（由 JS 50Hz / 锁屏原生 20Hz 调用）
+    // MARK: - 高频实时帧更新（纯内存赋值，不碰任何主线程 AudioUnit，绝对零拉链杂音）
     func updateFrame(_ params: NativeAudioFrameParams) {
         stateLock.lock()
         let wasRunning = sharedParams.running
         sharedParams = params
         sharedParams.running = wasRunning && params.running
         stateLock.unlock()
-
-        // 按需平滑更新 EQ 参数（避免无意义重复赋值）
-        if params.mode == .sample {
-            updateEQ(
-                hp: params.sampleHighpassHz,
-                lowShelf: params.sampleLowShelfDb,
-                presence: params.samplePresenceDb,
-                cutoff: params.sampleCutoffHz
-            )
-        } else if params.mode == .combustion {
-            updateEQ(
-                hp: 52,
-                lowShelf: 1.5,
-                presence: 0.5,
-                cutoff: max(550, min(7200, params.combCutoffHz))
-            )
-        } else if params.mode == .evJet {
-            updateEQ(
-                hp: 36,
-                lowShelf: 2.0,
-                presence: 1.0,
-                cutoff: max(260, min(4200, params.jetCutoffHz * 1.45))
-            )
-        }
     }
 
-    private func updateEQ(hp: Float, lowShelf: Float, presence: Float, cutoff: Float) {
-        let clampedHp = max(25, min(200, hp))
-        let clampedLs = max(-6, min(6, lowShelf))
-        let clampedPr = max(-6, min(6, presence))
-        let clampedCut = max(260, min(10000, cutoff))
-
-        if abs(clampedHp - lastEqHp) > 0.5 {
-            eqNode.bands[0].frequency = clampedHp
-            lastEqHp = clampedHp
-        }
-        if abs(clampedLs - lastEqLowShelf) > 0.1 {
-            eqNode.bands[1].gain = clampedLs
-            lastEqLowShelf = clampedLs
-        }
-        if abs(clampedPr - lastEqPresence) > 0.1 {
-            eqNode.bands[2].gain = clampedPr
-            lastEqPresence = clampedPr
-        }
-        if abs(clampedCut - lastEqCutoff) > 12 {
-            eqNode.bands[3].frequency = clampedCut
-            lastEqCutoff = clampedCut
-        }
-    }
-
-    // MARK: - 单次音效（真车回火放炮 / 涡轮泄压 / 起动马达 / 宝马开机和弦）
+    // MARK: - 单次音效（走独立纯净特效通道，绝不被引擎低通闷住）
     func triggerPop(strength: Float, rate: Float) {
         guard !popSamples.isEmpty else { return }
         let idx = Int.random(in: 0..<popSamples.count)
         let samples = popSamples[idx]
         let sr = popSampleRates[idx]
-        let adjRate = (sr / engineSampleRate) * Double(max(0.75, min(1.3, rate)))
-        let gain = max(0.05, min(0.85, strength))
+        let adjRate = (sr / activeSampleRate) * Double(max(0.75, min(1.3, rate)))
+        let gain = max(0.05, min(0.78, strength))
         enqueueOneShot(samples: samples, rate: adjRate, gain: gain)
     }
 
     func triggerBlowOff(strength: Float) {
+        let sr = activeSampleRate
         let dur = 0.36
-        let count = Int(engineSampleRate * dur)
+        let count = Int(sr * dur)
         var buf = [Float](repeating: 0, count: count)
         var bpLp: Float = 0
         var bpHp: Float = 0
         var rng: UInt32 = UInt32.random(in: 1...UInt32.max)
         for i in 0..<count {
-            let t = Double(i) / engineSampleRate
+            let t = Double(i) / sr
             rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
             let w = (Float(rng & 0xFFFF) / 32768.0) - 1.0
             let freq = Float(3600.0 * pow(0.32, t / dur))
-            let a = min(0.75, max(0.05, (2.0 * Float.pi * freq) / Float(engineSampleRate)))
+            let a = min(0.75, max(0.05, (2.0 * Float.pi * freq) / Float(sr)))
             bpLp += a * (w - bpLp)
             bpHp += (a * 0.45) * (bpLp - bpHp)
             let env = Float(min(1.0, t / 0.025) * exp(-t / 0.14))
-            buf[i] = (bpLp - bpHp) * env * 1.4
+            buf[i] = (bpLp - bpHp) * env * 1.2
         }
-        enqueueOneShot(samples: buf, rate: 1.0, gain: max(0.05, min(0.5, strength)))
+        enqueueOneShot(samples: buf, rate: 1.0, gain: max(0.05, min(0.45, strength)))
     }
 
     func playStarter(cylinders: Int) {
+        let sr = activeSampleRate
         let dur = 0.56
-        let count = Int(engineSampleRate * dur)
+        let count = Int(sr * dur)
         var buf = [Float](repeating: 0, count: count)
         let cyl = Double(max(2, cylinders))
         var angle = 0.0
@@ -565,48 +643,44 @@ final class NativeRoarEngine {
         var lp: Float = 0
         var rng: UInt32 = 0x9E3779B9
         for i in 0..<count {
-            let t = Double(i) / engineSampleRate
+            let t = Double(i) / sr
             let comp = pow(cos((angle * cyl * Double.pi) / 360.0), 4.0)
             let crankRpm = 220.0 - 44.0 * comp
-            angle += (crankRpm / 60.0) * 360.0 / engineSampleRate
-            gearPhase += (2.0 * Double.pi * (crankRpm * 3.6)) / engineSampleRate
+            angle += (crankRpm / 60.0) * 360.0 / sr
+            gearPhase += (2.0 * Double.pi * (crankRpm * 3.6)) / sr
             let env = min(1.0, t / 0.04) * min(1.0, (dur - t) / 0.09)
             let gear = sin(gearPhase) * 0.22 + sin(gearPhase * 2.0) * 0.12
             let thump = sin((angle * cyl * Double.pi) / 180.0) * 0.55 * (0.4 + 0.6 * comp)
             rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
             let brush = (Double(rng & 0xFFFF) / 32768.0 - 1.0) * 0.1
-            let raw = Float(tanh((gear + thump + brush) * 1.45) * env * 0.58)
+            let raw = Float(tanh((gear + thump + brush) * 1.45) * env * 0.55)
             lp += 0.22 * (raw - lp)
             buf[i] = lp
         }
-        enqueueOneShot(samples: buf, rate: 1.0, gain: 0.72)
+        enqueueOneShot(samples: buf, rate: 1.0, gain: 0.65)
     }
 
     func playEvBootChime() {
+        let sr = activeSampleRate
         let dur = 1.35
-        let count = Int(engineSampleRate * dur)
+        let count = Int(sr * dur)
         var buf = [Float](repeating: 0, count: count)
         let notes: [Double] = [146.83, 220.0, 293.66, 369.99]
         var phases = [Double](repeating: 0, count: notes.count)
         for i in 0..<count {
-            let t = Double(i) / engineSampleRate
+            let t = Double(i) / sr
             var sum: Double = 0
             for n in 0..<notes.count {
                 let ramp = min(1.0, t / 0.55)
                 let freq = notes[n] * (0.92 + 0.08 * ramp)
-                phases[n] += (2.0 * Double.pi * freq) / engineSampleRate
+                phases[n] += (2.0 * Double.pi * freq) / sr
                 let attack = 0.25 + Double(n) * 0.06
-                let env: Double
-                if t < attack {
-                    env = t / attack
-                } else {
-                    env = exp(-(t - attack) / 0.38)
-                }
+                let env: Double = (t < attack) ? (t / attack) : exp(-(t - attack) / 0.38)
                 sum += sin(phases[n]) * env * 0.16
             }
             buf[i] = Float(sum)
         }
-        enqueueOneShot(samples: buf, rate: 1.0, gain: 0.78)
+        enqueueOneShot(samples: buf, rate: 1.0, gain: 0.72)
     }
 
     private func enqueueOneShot(samples: [Float], rate: Double, gain: Float) {
@@ -618,7 +692,7 @@ final class NativeRoarEngine {
         stateLock.unlock()
     }
 
-    // MARK: - 从 Bundle 读取 WAV（原生 AVAudioFile，零解码兼容坑）
+    // MARK: - 从 Bundle 读取 WAV
     private func preloadRealPopsAsync() {
         loadQueue.async { [weak self] in
             guard let self = self else { return }
@@ -640,7 +714,6 @@ final class NativeRoarEngine {
             DispatchQueue.main.async {
                 self.popSamples = loadedSamples
                 self.popSampleRates = loadedRates
-                self.popsLoaded = !loadedSamples.isEmpty
             }
         }
     }
@@ -652,7 +725,6 @@ final class NativeRoarEngine {
         let manifestURL = baseURL.appendingPathComponent("manifest.json")
         guard let data = try? Data(contentsOf: manifestURL),
               let manifest = try? JSONDecoder().decode(SamplePackManifest.self, from: data) else {
-            print("NativeRoarEngine: failed to load manifest for \(packId)")
             return nil
         }
 
@@ -661,9 +733,7 @@ final class NativeRoarEngine {
 
         for item in manifest.loops {
             let wavURL = baseURL.appendingPathComponent(item.file)
-            guard let (pcm, sr) = readMonoFloatWav(url: wavURL), !pcm.isEmpty else {
-                continue
-            }
+            guard let (pcm, sr) = readMonoFloatWav(url: wavURL), !pcm.isEmpty else { continue }
             let layer = SampleLayerData(
                 rpm: item.rpm,
                 baseGain: Float(item.gain ?? 1.0),
@@ -723,7 +793,7 @@ final class NativeRoarEngine {
         return (mono, fileFormat.sampleRate)
     }
 
-    // MARK: - 核心实时音频渲染回调（100% Real-Time Safe，零阻塞零分配）
+    // MARK: - 核心实时音频渲染回调（100% Real-Time Safe，线性高保真零削波）
     @inline(__always)
     private func nextRandFloat() -> Float {
         var x = rtRng
@@ -734,20 +804,23 @@ final class NativeRoarEngine {
         return Float(x) * (1.0 / 4294967296.0)
     }
 
-    private func syncRealtimeStateIfPossible() {
+    private func syncRealtimeStateIfPossible(srFloat: Float) {
         if !stateLock.tryLock() { return }
         rtParams = sharedParams
 
         if sharedPackGeneration != rtPackGeneration {
             rtPack = sharedPack
             rtPackGeneration = sharedPackGeneration
-            // 错开初始相位防止相邻层梳状干涉
             for i in 0..<16 {
                 rtOnPhases[i] = Double((i * 1973) % 4096)
                 rtOffPhases[i] = Double((i * 2311) % 4096)
                 rtOnGains[i] = 0
                 rtOffGains[i] = 0
             }
+            rtSampleHp.reset()
+            rtSampleLowShelf.reset()
+            rtSamplePresence.reset()
+            rtSampleLp.reset()
         }
 
         if sharedCombGeneration != rtCombGeneration {
@@ -761,9 +834,12 @@ final class NativeRoarEngine {
                 if a < 0 { a += 720.0 }
                 rtAngles[i] = a
             }
-            let sr = Float(engineSampleRate)
-            rtPipe1Len = max(16, min(4095, Int(((2.0 * rtCombSpec.pipeLen1) / 480.0) * sr)))
-            rtPipe2Len = max(16, min(4095, Int(((2.0 * rtCombSpec.pipeLen2) / 480.0) * sr)))
+            rtPipe1Len = max(16, min(4095, Int(((2.0 * rtCombSpec.pipeLen1) / 480.0) * srFloat)))
+            rtPipe2Len = max(16, min(4095, Int(((2.0 * rtCombSpec.pipeLen2) / 480.0) * srFloat)))
+            rtCombBodyEq.setPeaking(freq: rtCombSpec.bodyFreq, q: 1.1, gainDb: rtCombSpec.bodyGain, sr: srFloat)
+            rtCombThroatEq.setPeaking(freq: rtCombSpec.throatFreq, q: 1.4, gainDb: rtCombSpec.throatGain, sr: srFloat)
+            rtCombMidScoop.setPeaking(freq: 860, q: 0.85, gainDb: -2.8, sr: srFloat)
+            rtCombHp.setHighPass(freq: 68, q: 0.7, sr: srFloat)
         }
 
         if !pendingOneShots.isEmpty {
@@ -782,18 +858,22 @@ final class NativeRoarEngine {
         stateLock.unlock()
     }
 
-    private func renderAudio(frameCount: Int, audioBufferList: UnsafeMutablePointer<AudioBufferList>) {
-        syncRealtimeStateIfPossible()
+    private func renderAudio(frameCount: Int, audioBufferList: UnsafeMutablePointer<AudioBufferList>, srDouble: Double) {
+        let srFloat = Float(srDouble)
+        syncRealtimeStateIfPossible(srFloat: srFloat)
 
         let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
-        guard let firstBuf = abl.first, let rawPtr = firstBuf.mData else { return }
-        let out = rawPtr.assumingMemoryBound(to: Float.self)
+        guard abl.count >= 1, let rawL = abl[0].mData else { return }
+        let outL = rawL.assumingMemoryBound(to: Float.self)
+        let outR: UnsafeMutablePointer<Float>? = (abl.count >= 2 && abl[1].mData != nil)
+            ? abl[1].mData!.assumingMemoryBound(to: Float.self)
+            : nil
 
         let p = rtParams
         let targetMaster: Float = p.running ? max(0, min(1.0, p.masterVolume)) : 0
-        let targetSpeedBoost: Float = max(1.0, min(2.2, p.speedBoostGain))
+        let targetSpeedBoost: Float = max(1.0, min(1.85, p.speedBoostGain))
 
-        // 预先计算 Sample 模式各层目标增益与播放速率（每渲染块约 5~10ms 算一次，极省 CPU）
+        // Sample 模式块级权重计算
         var targetOnGains = (Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0),
                              Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0))
         var targetOffGains = (Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0), Float(0),
@@ -828,7 +908,7 @@ final class NativeRoarEngine {
                 let tg = UnsafeMutableRawPointer(tgPtr).assumingMemoryBound(to: Float.self)
                 withUnsafeMutablePointer(to: &targetOnRates) { trPtr in
                     let tr = UnsafeMutableRawPointer(trPtr).assumingMemoryBound(to: Double.self)
-                    computeLayerTargets(layers: pack.onLayers, count: onCount, rpm: clampedRpm, logR: logR, trackWeight: onMix, outGains: tg, outRates: tr)
+                    computeLayerTargets(layers: pack.onLayers, count: onCount, rpm: clampedRpm, logR: logR, trackWeight: onMix, srDouble: srDouble, outGains: tg, outRates: tr)
                 }
             }
             if hasOff {
@@ -836,15 +916,14 @@ final class NativeRoarEngine {
                     let tg = UnsafeMutableRawPointer(tgPtr).assumingMemoryBound(to: Float.self)
                     withUnsafeMutablePointer(to: &targetOffRates) { trPtr in
                         let tr = UnsafeMutableRawPointer(trPtr).assumingMemoryBound(to: Double.self)
-                        computeLayerTargets(layers: pack.offLayers, count: offCount, rpm: clampedRpm, logR: logR, trackWeight: offMix, outGains: tg, outRates: tr)
+                        computeLayerTargets(layers: pack.offLayers, count: offCount, rpm: clampedRpm, logR: logR, trackWeight: offMix, srDouble: srDouble, outGains: tg, outRates: tr)
                     }
                 }
             }
         }
 
-        let targetSampleOut: Float = (p.mode == .sample && p.running && p.sampleLevel > 0.0005) ? min(0.78, p.sampleLevel) : 0
-        let dt = Float(1.0 / engineSampleRate)
-        let srDouble = engineSampleRate
+        let targetSampleOut: Float = (p.mode == .sample && p.running && p.sampleLevel > 0.0005) ? min(0.76, p.sampleLevel) : 0
+        let dt = Float(1.0 / srDouble)
 
         // Combustion 块级预计算
         let combCyl = max(1, min(16, rtCombSpec.cylinders))
@@ -852,12 +931,16 @@ final class NativeRoarEngine {
         let combDTheta = (combRpm / 60.0) * 360.0 * dt
         let combBaseTau = max(0.00085, min(rtCombSpec.maxTau, (rtCombSpec.width * 138.0) / (max(combRpm, 280.0) * Float(combCyl))))
         let combWarmAlpha = min(0.65, 0.16 + p.combLoad * 0.24 + min(1.0, combRpm / 7000.0) * 0.22)
-        let combCutAlpha = min(0.85, max(0.03, (2.0 * Float.pi * p.combCutoffHz) / Float(srDouble)))
-        let combTargetLvl: Float = (p.mode == .combustion && p.running) ? min(1.3, p.combLevel) : 0
-        let combTargetSub: Float = (p.mode == .combustion && p.running) ? min(0.6, p.combSubGain) : 0
+        let combTargetLvl: Float = (p.mode == .combustion && p.running) ? min(1.2, p.combLevel) : 0
+        let combTargetSub: Float = (p.mode == .combustion && p.running) ? min(0.5, p.combSubGain) : 0
+        let jetCutAlpha = min(0.75, max(0.015, (2.0 * Float.pi * p.jetCutoffHz) / srFloat))
 
-        // EV-Jet 块级预计算
-        let jetCutAlpha = min(0.75, max(0.015, (2.0 * Float.pi * p.jetCutoffHz) / Float(srDouble)))
+        // 动态压缩/限幅器时间常数
+        let compAttack = Float(1.0 - exp(-1.0 / (srDouble * 0.010)))
+        let compRelease = Float(1.0 - exp(-1.0 / (srDouble * 0.140)))
+        let limAttack = Float(1.0 - exp(-1.0 / (srDouble * 0.002)))
+        let limRelease = Float(1.0 - exp(-1.0 / (srDouble * 0.120)))
+        let stereoDelayTap = max(4, min(28, Int(srDouble * 0.00025))) // 0.25ms 极自然座舱立体声宽度
 
         withUnsafePointer(to: &targetOnGains) { onGPtr in
             let onGT = UnsafeRawPointer(onGPtr).assumingMemoryBound(to: Float.self)
@@ -869,40 +952,63 @@ final class NativeRoarEngine {
                         let offRT = UnsafeRawPointer(offRPtr).assumingMemoryBound(to: Double.self)
 
                         for frame in 0..<frameCount {
-                            rtSmoothMasterVol += (targetMaster - rtSmoothMasterVol) * 0.0015
-                            rtSmoothSpeedBoost += (targetSpeedBoost - rtSmoothSpeedBoost) * 0.0008
+                            rtSmoothMasterVol += (targetMaster - rtSmoothMasterVol) * 0.0012
+                            rtSmoothSpeedBoost += (targetSpeedBoost - rtSmoothSpeedBoost) * 0.0006
+
+                            // 每 64 帧（约 1.3ms）平滑更新一次内部 Biquad 滤波器系数，彻底 0 拉链杂音！
+                            rtFilterUpdateCounter += 1
+                            if rtFilterUpdateCounter >= 64 {
+                                rtFilterUpdateCounter = 0
+                                if p.mode == .sample {
+                                    rtSmoothHpHz += (p.sampleHighpassHz - rtSmoothHpHz) * 0.08
+                                    rtSmoothLsDb += (p.sampleLowShelfDb - rtSmoothLsDb) * 0.08
+                                    rtSmoothPrDb += (p.samplePresenceDb - rtSmoothPrDb) * 0.08
+                                    rtSmoothCutHz += (p.sampleCutoffHz - rtSmoothCutHz) * 0.12
+                                    rtSampleHp.setHighPass(freq: rtSmoothHpHz, q: 0.7, sr: srFloat)
+                                    rtSampleLowShelf.setLowShelf(freq: 135, gainDb: rtSmoothLsDb, sr: srFloat)
+                                    rtSamplePresence.setPeaking(freq: 1650, q: 0.85, gainDb: rtSmoothPrDb, sr: srFloat)
+                                    rtSampleLp.setLowPass(freq: rtSmoothCutHz, q: 0.65, sr: srFloat)
+                                } else if p.mode == .combustion {
+                                    let targetCut = max(220, min(9500, p.combCutoffHz))
+                                    rtCombSmoothCut += (targetCut - rtCombSmoothCut) * 0.12
+                                    rtCombLp.setLowPass(freq: rtCombSmoothCut, q: 0.95, sr: srFloat)
+                                }
+                            }
 
                             var engineSample: Float = 0
 
                             if let pack = activePack, onCount > 0 {
-                                rtSmoothSampleOut += (targetSampleOut - rtSmoothSampleOut) * 0.002
+                                rtSmoothSampleOut += (targetSampleOut - rtSmoothSampleOut) * 0.0018
                                 if rtSmoothSampleOut > 0.00005 {
                                     var mix: Float = 0
                                     for i in 0..<onCount {
-                                        rtOnGains[i] += (onGT[i] - rtOnGains[i]) * 0.0025
-                                        rtOnRates[i] += (onRT[i] - rtOnRates[i]) * 0.0025
+                                        rtOnGains[i] += (onGT[i] - rtOnGains[i]) * 0.002
+                                        rtOnRates[i] += (onRT[i] - rtOnRates[i]) * 0.002
                                         let g = rtOnGains[i]
                                         if g > 0.0002 {
                                             let layer = pack.onLayers[i]
-                                            let s = readInterpolatedSample(layer: layer, phase: &rtOnPhases[i], inc: rtOnRates[i])
-                                            mix += s * g
+                                            mix += readInterpolatedSample(layer: layer, phase: &rtOnPhases[i], inc: rtOnRates[i]) * g
                                         }
                                     }
                                     for i in 0..<offCount {
-                                        rtOffGains[i] += (offGT[i] - rtOffGains[i]) * 0.0025
-                                        rtOffRates[i] += (offRT[i] - rtOffRates[i]) * 0.0025
+                                        rtOffGains[i] += (offGT[i] - rtOffGains[i]) * 0.002
+                                        rtOffRates[i] += (offRT[i] - rtOffRates[i]) * 0.002
                                         let g = rtOffGains[i]
                                         if g > 0.0002 {
                                             let layer = pack.offLayers[i]
-                                            let s = readInterpolatedSample(layer: layer, phase: &rtOffPhases[i], inc: rtOffRates[i])
-                                            mix += s * g
+                                            mix += readInterpolatedSample(layer: layer, phase: &rtOffPhases[i], inc: rtOffRates[i]) * g
                                         }
                                     }
-                                    engineSample = mix * rtSmoothSampleOut * 1.12
+                                    // 严格复刻 SampleEngine.ts 信号链顺序：HighPass -> LowShelf -> Presence -> LowPass -> OutputGain
+                                    var filt = rtSampleHp.process(mix)
+                                    filt = rtSampleLowShelf.process(filt)
+                                    filt = rtSamplePresence.process(filt)
+                                    filt = rtSampleLp.process(filt)
+                                    engineSample = filt * rtSmoothSampleOut
                                 }
                             } else if p.mode == .combustion {
-                                rtCombSmoothLevel += (combTargetLvl - rtCombSmoothLevel) * 0.002
-                                rtCombSmoothSub += (combTargetSub - rtCombSmoothSub) * 0.002
+                                rtCombSmoothLevel += (combTargetLvl - rtCombSmoothLevel) * 0.0018
+                                rtCombSmoothSub += (combTargetSub - rtCombSmoothSub) * 0.0018
                                 if combRpm >= 40 && (rtCombSmoothLevel > 0.0001 || rtCombSmoothSub > 0.0001) {
                                     engineSample = renderCombustionSample(
                                         p: p,
@@ -910,7 +1016,6 @@ final class NativeRoarEngine {
                                         dTheta: combDTheta,
                                         baseTau: combBaseTau,
                                         warmAlpha: combWarmAlpha,
-                                        cutAlpha: combCutAlpha,
                                         dt: dt,
                                         srDouble: srDouble
                                     )
@@ -919,7 +1024,18 @@ final class NativeRoarEngine {
                                 engineSample = renderEvJetSample(p: p, cutAlpha: jetCutAlpha, srDouble: srDouble)
                             }
 
-                            // 叠加单次音效（真车回火放炮 / 起动马达 / 泄压阀 / 开机和弦）
+                            // 1. 引擎主总线透明压缩（等效 WebAudio mainComp -14dB / 3.5:1）
+                            let absEng = abs(engineSample)
+                            rtCompEnv += (absEng > rtCompEnv ? compAttack : compRelease) * (absEng - rtCompEnv)
+                            let compThresh: Float = 0.22 // ~ -13dB
+                            var compGain: Float = 1.0
+                            if rtCompEnv > compThresh {
+                                let over = rtCompEnv / compThresh
+                                compGain = pow(over, (1.0 / 3.5) - 1.0)
+                            }
+                            let busAfterSpeed = engineSample * compGain * rtSmoothSpeedBoost
+
+                            // 2. 叠加独立纯净特效声（回火放炮 / 起动马达 / BOV / 开机和弦，不经过引擎低通！）
                             var fxSample: Float = 0
                             for i in 0..<rtOneShots.count {
                                 if !rtOneShots[i].active { continue }
@@ -937,9 +1053,32 @@ final class NativeRoarEngine {
                                 rtOneShots[i].pos = pos + rtOneShots[i].rate
                             }
 
-                            // 总线合并 + 随车速补偿 + 母带柔和防破音限幅
-                            let combined = (engineSample * rtSmoothSpeedBoost + fxSample * 0.72) * rtSmoothMasterVol * 0.85
-                            out[frame] = tanh(combined * 1.15) * 0.92
+                            let preLim = busAfterSpeed + fxSample * 0.56
+
+                            // 3. 透明防破音限幅器（等效 WebAudio limiterComp -6dB / 16:1 + preMaster 0.68，彻底无 tanh 削波破音！）
+                            let absPre = abs(preLim)
+                            rtLimiterEnv += (absPre > rtLimiterEnv ? limAttack : limRelease) * (absPre - rtLimiterEnv)
+                            let limThresh: Float = 0.52 // ~ -5.7dB
+                            var limGain: Float = 1.0
+                            if rtLimiterEnv > limThresh {
+                                let over = rtLimiterEnv / limThresh
+                                limGain = pow(over, (1.0 / 16.0) - 1.0)
+                            }
+
+                            var finalMono = preLim * limGain * 0.72 * rtSmoothMasterVol
+                            // 仅做 ±0.98 安全护栏防止硬件数字削波，正常驾驶完全线性 0 失真！
+                            if finalMono > 0.98 { finalMono = 0.98 }
+                            else if finalMono < -0.98 { finalMono = -0.98 }
+
+                            outL[frame] = finalMono
+                            if let rightBuf = outR {
+                                // 0.25ms 极克制微差（94% 主声 + 6% 微延）让宝马多喇叭车机呈现自然宽阔座舱声场
+                                rtStereoDelay[rtStereoIdx] = finalMono
+                                let delayedIdx = (rtStereoIdx + 32 - stereoDelayTap) & 31
+                                let delayed = rtStereoDelay[delayedIdx]
+                                rtStereoIdx = (rtStereoIdx + 1) & 31
+                                rightBuf[frame] = finalMono * 0.94 + delayed * 0.06
+                            }
                         }
                     }
                 }
@@ -954,6 +1093,7 @@ final class NativeRoarEngine {
         rpm: Double,
         logR: Double,
         trackWeight: Float,
+        srDouble: Double,
         outGains: UnsafeMutablePointer<Float>,
         outRates: UnsafeMutablePointer<Double>
     ) {
@@ -975,7 +1115,7 @@ final class NativeRoarEngine {
             }
 
             let pitchRatio = max(0.45, min(2.0, rpm / layer.rpm))
-            outRates[i] = (layer.sampleRate / engineSampleRate) * pitchRatio
+            outRates[i] = (layer.sampleRate / srDouble) * pitchRatio
             outGains[i] = w * trackWeight * layer.baseGain
         }
     }
@@ -1003,7 +1143,6 @@ final class NativeRoarEngine {
         dTheta: Float,
         baseTau: Float,
         warmAlpha: Float,
-        cutAlpha: Float,
         dt: Float,
         srDouble: Double
     ) -> Float {
@@ -1085,40 +1224,55 @@ final class NativeRoarEngine {
         let mixed = rtCombSpec.direct * s + combSum * (1.18 - rtCombSpec.direct * 0.42)
         let curAlpha = p.combOverrun ? min(0.42, warmAlpha + 0.08) : warmAlpha
         rtWarmLp += curAlpha * (mixed - rtWarmLp)
-        let shaped = tanh(rtWarmLp * 1.25)
+        let shaped = tanh(rtWarmLp * 1.15) * 0.58
 
         // DC Blocker
         let dcY = shaped - rtDcX1 + 0.995 * rtDcY1
         rtDcX1 = shaped
         rtDcY1 = dcY
 
-        // 动态排气管低通
-        rtCombLpState += cutAlpha * (dcY - rtCombLpState)
+        // 叠加上位点火阶次谐波基底（给油厚实、收油隐退，复刻 oscA/oscB）
+        let firingHz = Double(max(12.0, (p.combRpm / 120.0) * Float(cyl)))
+        let twoPiOverSr = (2.0 * Double.pi) / srDouble
+        rtHarmPhaseA += firingHz * twoPiOverSr
+        if rtHarmPhaseA > 2.0 * Double.pi { rtHarmPhaseA -= 2.0 * Double.pi }
+        rtHarmPhaseB += (firingHz * 1.004) * twoPiOverSr
+        if rtHarmPhaseB > 2.0 * Double.pi { rtHarmPhaseB -= 2.0 * Double.pi }
+        let harmMix: Float = p.combOverrun ? 0.04 : 0.22
+        let harmSig = (Float(sin(rtHarmPhaseA)) * 0.55 + Float(sin(rtHarmPhaseA * 2.0)) * 0.28 + Float(sin(rtHarmPhaseB)) * 0.25) * harmMix
+
+        // 完整 5 级排气音色链：动态 2 阶低通 -> BodyEQ -> ThroatEQ -> MidScoop (-2.8dB 去鼻音) -> 68Hz 高通
+        var tone = rtCombLp.process(dcY + harmSig)
+        tone = rtCombBodyEq.process(tone)
+        tone = rtCombThroatEq.process(tone)
+        tone = rtCombMidScoop.process(tone)
+        tone = rtCombHp.process(tone)
 
         // 车载低音炮次谐波
-        rtSubPhase1 += (2.0 * Double.pi * Double(p.combSubFreq)) / srDouble
+        rtSubPhase1 += Double(p.combSubFreq) * twoPiOverSr
         if rtSubPhase1 > 2.0 * Double.pi { rtSubPhase1 -= 2.0 * Double.pi }
-        rtSubPhase2 += (2.0 * Double.pi * Double(p.combSubFreq * 0.5 < 42 ? p.combSubFreq * 1.5 : p.combSubFreq * 0.5)) / srDouble
+        let sub2F = p.combSubFreq * 0.5 < 42 ? p.combSubFreq * 1.5 : p.combSubFreq * 0.5
+        rtSubPhase2 += Double(sub2F) * twoPiOverSr
         if rtSubPhase2 > 2.0 * Double.pi { rtSubPhase2 -= 2.0 * Double.pi }
         let subSig = (Float(sin(rtSubPhase1)) + Float(sin(rtSubPhase2)) * 0.42) * rtCombSmoothSub
 
         // 涡轮 / 机械增压 / 进气声
         var auxSig: Float = 0
         if p.combTurboGain > 0.001 {
-            rtTurboPhase += (2.0 * Double.pi * Double(p.combTurboFreq)) / srDouble
+            rtTurboPhase += Double(p.combTurboFreq) * twoPiOverSr
             if rtTurboPhase > 2.0 * Double.pi { rtTurboPhase -= 2.0 * Double.pi }
             auxSig += Float(sin(rtTurboPhase)) * p.combTurboGain
         }
         if p.combScGain > 0.001 {
-            rtScPhase += (2.0 * Double.pi * Double(p.combScFreq)) / srDouble
+            rtScPhase += Double(p.combScFreq) * twoPiOverSr
             if rtScPhase > 2.0 * Double.pi { rtScPhase -= 2.0 * Double.pi }
             auxSig += Float(sin(rtScPhase) * 0.7 + sin(rtScPhase * 2.0) * 0.3) * p.combScGain
         }
         if p.combIntakeGain > 0.001 {
-            auxSig += (nextRandFloat() * 2.0 - 1.0) * p.combIntakeGain * 0.35
+            auxSig += (nextRandFloat() * 2.0 - 1.0) * p.combIntakeGain * 0.28
         }
 
-        return rtCombLpState * rtCombSmoothLevel * 0.75 + subSig + auxSig
+        return tone * rtCombSmoothLevel * 0.65 + subSig + auxSig
     }
 
     @inline(__always)
@@ -1148,7 +1302,6 @@ final class NativeRoarEngine {
         rtJetLp1 += cutAlpha * (chord - rtJetLp1)
         rtJetLp2 += cutAlpha * (rtJetLp1 - rtJetLp2)
 
-        // 粉红噪声喷气轰鸣
         let white = nextRandFloat() * 2.0 - 1.0
         rtPinkB0 = 0.99765 * rtPinkB0 + white * 0.0990460
         rtPinkB1 = 0.96300 * rtPinkB1 + white * 0.2965164
@@ -1159,10 +1312,9 @@ final class NativeRoarEngine {
         rtJetAirHp += 0.03 * (rtJetAirLp - rtJetAirHp)
         let airBand = rtJetAirLp - rtJetAirHp
 
-        // 双低音炮次谐波
-        rtJetSubPhaseA += (2.0 * Double.pi * Double(p.jetSubFreq)) / srDouble
+        rtJetSubPhaseA += Double(p.jetSubFreq) * twoPiOverSr
         if rtJetSubPhaseA > 2.0 * Double.pi { rtJetSubPhaseA -= 2.0 * Double.pi }
-        rtJetSubPhaseB += (2.0 * Double.pi * Double(p.jetSubFreq + 0.4)) / srDouble
+        rtJetSubPhaseB += Double(p.jetSubFreq + 0.4) * twoPiOverSr
         if rtJetSubPhaseB > 2.0 * Double.pi { rtJetSubPhaseB -= 2.0 * Double.pi }
         let subSig = (Float(sin(rtJetSubPhaseA)) + Float(sin(rtJetSubPhaseB)) * 0.45) * p.jetSubGain
 

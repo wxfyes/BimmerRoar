@@ -94,6 +94,7 @@ export const App: React.FC = () => {
   const [usingSample, setUsingSample] = useState(false);
   const [nativeAudioActive, setNativeAudioActive] = useState(false);
   const [carPlayPort, setCarPlayPort] = useState<string | null>(null);
+  const [currentAudioOutput, setCurrentAudioOutput] = useState<string | null>(null);
   const [audioState, setAudioState] = useState<string>('idle');
   const [throttleDown, setThrottleDown] = useState(false);
   const [brakeDown, setBrakeDown] = useState(false);
@@ -123,6 +124,7 @@ export const App: React.FC = () => {
   const lastPopCountRef = useRef(0);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const startedByCarPlayRef = useRef(false);
+  const manualStoppedInCarPlayRef = useRef(false);
 
   settingsRef.current = settings;
   runningRef.current = running;
@@ -246,8 +248,11 @@ export const App: React.FC = () => {
     [acquireWakeLock, showToast, sourceType]
   );
 
-  const stopEngine = useCallback(() => {
+  const stopEngine = useCallback((isAutoStop = false) => {
     startedByCarPlayRef.current = false;
+    if (!isAutoStop) {
+      manualStoppedInCarPlayRef.current = true;
+    }
     audioRef.current?.stop();
     activeProviderRef.current.stop();
     demoRef.current.reset();
@@ -267,10 +272,16 @@ export const App: React.FC = () => {
   // 监听 iOS 原生 CarPlay 连接/断开事件，自动切换 GPS 驾驶并点火 / 断开自动熄火
   useEffect(() => {
     const handleCarPlay = (ev: CarPlayStateEvent) => {
+      if (ev.currentOutput) {
+        setCurrentAudioOutput(ev.currentOutput);
+      }
       if (ev.connected) {
         const label = ev.portName || 'CarPlay';
         setCarPlayPort(label);
-        if (settingsRef.current.autoStartOnCarPlay) {
+        if (!ev.isInitial) {
+          manualStoppedInCarPlayRef.current = false;
+        }
+        if (settingsRef.current.autoStartOnCarPlay && !manualStoppedInCarPlayRef.current) {
           if (!runningRef.current) {
             startedByCarPlayRef.current = true;
             setSourceType('gps');
@@ -284,29 +295,37 @@ export const App: React.FC = () => {
         }
       } else {
         setCarPlayPort(null);
+        manualStoppedInCarPlayRef.current = false;
         if (settingsRef.current.autoStartOnCarPlay && startedByCarPlayRef.current && runningRef.current) {
-          stopEngine();
+          stopEngine(true);
           showToast('已断开 CarPlay，引擎自动熄火');
         }
       }
     };
 
-    const pingReady = () => {
+    let readySent = false;
+    const pingReady = (force = false) => {
+      if (readySent && !force) return;
       const bridge = getNativeIosBridge();
       if (bridge) {
         try {
+          readySent = true;
           bridge.postMessage({ cmd: 'ready' });
         } catch {
-          // 忽略
+          readySent = false;
         }
       }
     };
 
     window.__onCarPlayStateChange = handleCarPlay;
-    window.__onNativeBridgeReady = pingReady;
-    pingReady();
+    window.__onNativeBridgeReady = () => pingReady(true);
+    pingReady(true);
+    const t1 = window.setTimeout(() => pingReady(false), 300);
+    const t2 = window.setTimeout(() => pingReady(false), 1000);
 
     return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
       window.__onCarPlayStateChange = undefined;
       window.__onNativeBridgeReady = undefined;
     };
@@ -902,7 +921,11 @@ export const App: React.FC = () => {
                 <label className="toggle-item">
                   <div>
                     <strong>连上 CarPlay 自动点火（断开自动熄火）</strong>
-                    <small>检测到无线/有线 CarPlay 自动切 GPS 并开启声浪（可配快捷指令冷启动）</small>
+                    <small>
+                      {currentAudioOutput
+                        ? `当前音频输出：${currentAudioOutput}`
+                        : '检测到无线/有线 CarPlay 自动切 GPS 并开启声浪'}
+                    </small>
                   </div>
                   <input
                     type="checkbox"

@@ -38,14 +38,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     private var currentCarPlayPortName = ""
     private var pendingCarPlayWork: DispatchWorkItem?
 
-    // MARK: - AVAudioSession 配置（.playback + .mixWithOthers，绝不顶停汽水音乐与高德导航）
+    // MARK: - AVAudioSession 配置（.playback + .mixWithOthers；严禁传 .allowBluetoothA2DP 否则 .playback 下会抛 OSStatus -50 失败！）
     private func configureCarPlayAudioSession(activate: Bool = true) {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(
                 .playback,
                 mode: .default,
-                options: [.mixWithOthers, .allowBluetoothA2DP]
+                options: [.mixWithOthers]
             )
             if activate {
                 try session.setActive(true)
@@ -132,15 +132,46 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         scheduleMixResume(delay: 0.5)
     }
 
-    // MARK: - CarPlay 无线/有线连接检测
-    private func inspectCurrentCarPlayRoute() -> (connected: Bool, portName: String) {
+    // MARK: - CarPlay 无线/有线 & 宝马车机音频路由检测
+    private func inspectCurrentCarPlayRoute() -> (connected: Bool, portName: String, portType: String, currentOutput: String) {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let carKeywords = ["carplay", "bmw", "mini", "idrive", "car ", " car", "car-", "auto", "宝马", "车载", "车机", "benz", "mercedes", "audi", "porsche"]
+        let nonCarAirPlay = ["homepod", "apple tv", "appletv", "macbook", "imac", "sonos"]
+
+        var firstDesc = "扬声器"
+        if let first = outputs.first {
+            let pType = first.portType.rawValue
+            let pName = first.portName.isEmpty ? pType : first.portName
+            firstDesc = "\(pName) (\(pType))"
+        }
+
         for out in outputs {
-            if out.portType == .carAudio || out.portName.lowercased().contains("carplay") {
-                return (true, out.portName.isEmpty ? "CarPlay" : out.portName)
+            let pType = out.portType
+            let name = out.portName.isEmpty ? pType.rawValue : out.portName
+            let lower = name.lowercased()
+
+            // 1. 标准有线 / 无线 CarPlay 音频端口
+            if pType == .carAudio {
+                return (true, name, pType.rawValue, "\(name) (\(pType.rawValue))")
+            }
+
+            // 2. 宝马等车型无线 CarPlay 常走 Wi-Fi AirPlay 音频流（排除客厅 HomePod / Apple TV）
+            if pType == .airPlay {
+                let isHomeDevice = nonCarAirPlay.contains { lower.contains($0) }
+                if !isHomeDevice {
+                    return (true, name, pType.rawValue, "\(name) (\(pType.rawValue))")
+                }
+            }
+
+            // 3. 蓝牙车载（含部分无线 CarPlay 蓝牙通道 / 宝马车机直连）
+            if pType == .bluetoothA2DP || pType == .bluetoothHFP || pType == .bluetoothLE {
+                if carKeywords.contains(where: { lower.contains($0) }) {
+                    return (true, name, pType.rawValue, "\(name) (\(pType.rawValue))")
+                }
             }
         }
-        return (false, "")
+
+        return (false, "", outputs.first?.portType.rawValue ?? "", firstDesc)
     }
 
     private func checkCarPlayRouteChange(isInitial: Bool) {
@@ -149,13 +180,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         if isInitial {
             isCarPlayConnected = status.connected
             currentCarPlayPortName = status.portName
-            notifyCarPlayStateToWeb(connected: status.connected, portName: status.portName, isInitial: true)
+            notifyCarPlayStateToWeb(
+                connected: status.connected,
+                portName: status.portName,
+                portType: status.portType,
+                currentOutput: status.currentOutput,
+                isInitial: true
+            )
             return
         }
 
         pendingCarPlayWork?.cancel()
         if status.connected {
-            // 连接 CarPlay：短防抖 0.35s，确认路由稳定后立刻通知前端自动点火
             let work = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
                 let confirmed = self.inspectCurrentCarPlayRoute()
@@ -163,34 +199,56 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
                 let changed = !self.isCarPlayConnected || self.currentCarPlayPortName != confirmed.portName
                 self.isCarPlayConnected = true
                 self.currentCarPlayPortName = confirmed.portName
-                if changed {
-                    self.configureCarPlayAudioSession(activate: true)
-                    self.locationManager.startUpdatingLocation()
-                    self.notifyCarPlayStateToWeb(connected: true, portName: confirmed.portName, isInitial: false)
-                }
+                self.configureCarPlayAudioSession(activate: true)
+                self.locationManager.startUpdatingLocation()
+                self.notifyCarPlayStateToWeb(
+                    connected: true,
+                    portName: confirmed.portName,
+                    portType: confirmed.portType,
+                    currentOutput: confirmed.currentOutput,
+                    isInitial: !changed
+                )
             }
             pendingCarPlayWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
-        } else if isCarPlayConnected {
-            // 断开 CarPlay：防抖 2.5s（避免接电话/切换语音助手短暂离开路由导致误熄火）
-            let work = DispatchWorkItem { [weak self] in
-                guard let self = self else { return }
-                let confirmed = self.inspectCurrentCarPlayRoute()
-                if !confirmed.connected && self.isCarPlayConnected {
-                    self.isCarPlayConnected = false
-                    self.currentCarPlayPortName = ""
-                    self.notifyCarPlayStateToWeb(connected: false, portName: "", isInitial: false)
+        } else {
+            // 更新当前输出设备信息，若原本连着车机则防抖 2.5s 后才确认断开
+            if isCarPlayConnected {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self = self else { return }
+                    let confirmed = self.inspectCurrentCarPlayRoute()
+                    if !confirmed.connected && self.isCarPlayConnected {
+                        self.isCarPlayConnected = false
+                        self.currentCarPlayPortName = ""
+                        self.notifyCarPlayStateToWeb(
+                            connected: false,
+                            portName: "",
+                            portType: confirmed.portType,
+                            currentOutput: confirmed.currentOutput,
+                            isInitial: false
+                        )
+                    }
                 }
+                pendingCarPlayWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+            } else {
+                notifyCarPlayStateToWeb(
+                    connected: false,
+                    portName: "",
+                    portType: status.portType,
+                    currentOutput: status.currentOutput,
+                    isInitial: true
+                )
             }
-            pendingCarPlayWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
         }
     }
 
-    private func notifyCarPlayStateToWeb(connected: Bool, portName: String, isInitial: Bool) {
+    private func notifyCarPlayStateToWeb(connected: Bool, portName: String, portType: String, currentOutput: String, isInitial: Bool) {
         let payload: [String: Any] = [
             "connected": connected,
             "portName": portName,
+            "portType": portType,
+            "currentOutput": currentOutput,
             "isInitial": isInitial
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -250,7 +308,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
 
         switch cmd {
         case "ready":
+            configureCarPlayAudioSession(activate: true)
             checkCarPlayRouteChange(isInitial: true)
+            // 冷启动连 CarPlay 时路由切换可能有 0.5~1.2s 延迟，补查一次确保 100% 命中自动点火
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                self?.checkCarPlayRouteChange(isInitial: true)
+            }
 
         case "start":
             configureCarPlayAudioSession(activate: true)
@@ -290,6 +353,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
                 spec.pipeFb1 = Float(asDouble(comb["pipeFb1"], 0.52))
                 spec.pipeLen2 = Float(asDouble(comb["pipeLen2"], 1.25))
                 spec.pipeFb2 = Float(asDouble(comb["pipeFb2"], 0.36))
+                spec.bodyFreq = Float(asDouble(comb["bodyFreq"], 118))
+                spec.bodyGain = Float(asDouble(comb["bodyGain"], 4.2))
+                spec.throatFreq = Float(asDouble(comb["throatFreq"], 235))
+                spec.throatGain = Float(asDouble(comb["throatGain"], 3.6))
                 NativeRoarEngine.shared.setCombustionPreset(spec)
             }
 

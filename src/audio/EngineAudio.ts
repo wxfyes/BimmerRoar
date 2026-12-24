@@ -250,6 +250,8 @@ function createSilentWavUrl(): string {
 export interface CarPlayStateEvent {
   connected: boolean;
   portName: string;
+  portType?: string;
+  currentOutput?: string;
   isInitial: boolean;
 }
 
@@ -470,7 +472,11 @@ export class EngineAudio {
         pipeLen1: pipe1[0],
         pipeFb1: pipe1[1],
         pipeLen2: pipe2[0],
-        pipeFb2: pipe2[1]
+        pipeFb2: pipe2[1],
+        bodyFreq: p.sound.body.freq,
+        bodyGain: p.sound.body.gain,
+        throatFreq: p.sound.throat?.freq ?? 225,
+        throatGain: p.sound.throat?.gain ?? 3.6
       }
     });
   }
