@@ -32,7 +32,7 @@ import type {
 const STORAGE_KEY = 'bimmer-roar-state-v3';
 
 const DEFAULT_SETTINGS: AudioSettings = {
-  volume: 0.85,
+  volume: 1.0,
   subBass: 0.2,
   intensity: 0.78,
   tone: 0.15,
@@ -808,14 +808,14 @@ export const App: React.FC = () => {
             <div className="modal-body">
               <label className="slider-field">
                 <div className="field-row">
-                  <span>主音量</span>
+                  <span>主音量（开汽水音乐时可拉至 140%~200%）</span>
                   <strong>{Math.round(settings.volume * 100)}%</strong>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={1}
-                  step={0.02}
+                  max={2}
+                  step={0.05}
                   value={settings.volume}
                   onChange={(e) => setSettings((s) => ({ ...s, volume: Number(e.target.value) }))}
                 />

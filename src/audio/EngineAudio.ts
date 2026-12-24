@@ -994,9 +994,9 @@ export class EngineAudio {
     this.popBus.connect(popSmoothLP);
     popSmoothLP.connect(this.limiterComp);
 
-    // 充足净空的干净透明母带限幅输出（绝不过载破音）
+    // 充足净空的干净透明母带限幅输出（适度提升基础响度以匹配音乐 App，绝不过载破音）
     const preMaster = ctx.createGain();
-    preMaster.gain.value = 0.64;
+    preMaster.gain.value = 0.86;
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0.0001;
 

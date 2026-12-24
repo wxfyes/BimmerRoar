@@ -884,7 +884,7 @@ final class NativeRoarEngine {
             : nil
 
         let p = rtParams
-        let targetMaster: Float = p.running ? max(0, min(1.0, p.masterVolume)) : 0
+        let targetMaster: Float = p.running ? max(0, min(2.2, p.masterVolume)) : 0
         let targetSpeedBoost: Float = max(1.0, min(1.85, p.speedBoostGain))
 
         // Sample 模式块级权重计算
@@ -949,11 +949,11 @@ final class NativeRoarEngine {
         let combTargetSub: Float = (p.mode == .combustion && p.running) ? min(0.5, p.combSubGain) : 0
         let jetCutAlpha = min(0.75, max(0.015, (2.0 * Float.pi * p.jetCutoffHz) / srFloat))
 
-        // 动态压缩/限幅器时间常数
+        // 动态压缩/限幅器时间常数（0.5ms 极速透明砖墙限幅，大声对抗汽水音乐且绝不破音）
         let compAttack = Float(1.0 - exp(-1.0 / (srDouble * 0.010)))
         let compRelease = Float(1.0 - exp(-1.0 / (srDouble * 0.140)))
-        let limAttack = Float(1.0 - exp(-1.0 / (srDouble * 0.002)))
-        let limRelease = Float(1.0 - exp(-1.0 / (srDouble * 0.120)))
+        let limAttack = Float(1.0 - exp(-1.0 / (srDouble * 0.0005)))
+        let limRelease = Float(1.0 - exp(-1.0 / (srDouble * 0.085)))
         let stereoDelayTap = max(4, min(28, Int(srDouble * 0.00025))) // 0.25ms 极自然座舱立体声宽度
 
         withUnsafePointer(to: &targetOnGains) { onGPtr in
@@ -1038,14 +1038,14 @@ final class NativeRoarEngine {
                                 engineSample = renderEvJetSample(p: p, cutAlpha: jetCutAlpha, srDouble: srDouble)
                             }
 
-                            // 1. 引擎主总线透明压缩（等效 WebAudio mainComp -14dB / 3.5:1）
+                            // 1. 引擎主总线透明压缩（释放动态净空，对抗汽水音乐 -7LUFS 满幅响度）
                             let absEng = abs(engineSample)
                             rtCompEnv += (absEng > rtCompEnv ? compAttack : compRelease) * (absEng - rtCompEnv)
-                            let compThresh: Float = 0.22 // ~ -13dB
+                            let compThresh: Float = 0.42
                             var compGain: Float = 1.0
                             if rtCompEnv > compThresh {
                                 let over = rtCompEnv / compThresh
-                                compGain = pow(over, (1.0 / 3.5) - 1.0)
+                                compGain = pow(over, (1.0 / 3.0) - 1.0)
                             }
                             let busAfterSpeed = engineSample * compGain * rtSmoothSpeedBoost
 
@@ -1067,22 +1067,20 @@ final class NativeRoarEngine {
                                 rtOneShots[i].pos = pos + rtOneShots[i].rate
                             }
 
-                            let preLim = busAfterSpeed + fxSample * 0.56
-
-                            // 3. 透明防破音限幅器（等效 WebAudio limiterComp -6dB / 16:1 + preMaster 0.68，彻底无 tanh 削波破音！）
-                            let absPre = abs(preLim)
-                            rtLimiterEnv += (absPre > rtLimiterEnv ? limAttack : limRelease) * (absPre - rtLimiterEnv)
-                            let limThresh: Float = 0.52 // ~ -5.7dB
+                            // 3. 主音量先推入，再由 0.86 透明极速砖墙限幅器兜底（让 0%~200% 主音量线性有力且绝不破音！）
+                            let boosted = (busAfterSpeed + fxSample * 0.65) * 1.18 * rtSmoothMasterVol
+                            let absBoosted = abs(boosted)
+                            rtLimiterEnv += (absBoosted > rtLimiterEnv ? limAttack : limRelease) * (absBoosted - rtLimiterEnv)
+                            let limThresh: Float = 0.86
                             var limGain: Float = 1.0
                             if rtLimiterEnv > limThresh {
                                 let over = rtLimiterEnv / limThresh
-                                limGain = pow(over, (1.0 / 16.0) - 1.0)
+                                limGain = pow(over, (1.0 / 20.0) - 1.0)
                             }
 
-                            var finalMono = preLim * limGain * 0.72 * rtSmoothMasterVol
-                            // 仅做 ±0.98 安全护栏防止硬件数字削波，正常驾驶完全线性 0 失真！
-                            if finalMono > 0.98 { finalMono = 0.98 }
-                            else if finalMono < -0.98 { finalMono = -0.98 }
+                            var finalMono = boosted * limGain
+                            if finalMono > 0.96 { finalMono = 0.96 }
+                            else if finalMono < -0.96 { finalMono = -0.96 }
 
                             outL[frame] = finalMono
                             if let rightBuf = outR {
