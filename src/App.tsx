@@ -13,7 +13,7 @@ import {
   Volume2,
   X
 } from 'lucide-react';
-import { EngineAudio } from './audio/EngineAudio';
+import { EngineAudio, getNativeIosBridge, type CarPlayStateEvent } from './audio/EngineAudio';
 import { MClusterGauge } from './components/MClusterGauge';
 import { VirtualGearbox } from './physics/VirtualGearbox';
 import { CAR_PRESETS } from './presets/cars';
@@ -40,7 +40,8 @@ const DEFAULT_SETTINGS: AudioSettings = {
   speedBoost: true,
   idleMute: false,
   motionFusion: true,
-  speedCalib: 0
+  speedCalib: 0,
+  autoStartOnCarPlay: true
 };
 
 function loadSavedState(): { carId: string; mode: DriveMode; settings: AudioSettings } {
@@ -91,6 +92,8 @@ export const App: React.FC = () => {
   const [popFlash, setPopFlash] = useState(false);
   const [workletActive, setWorkletActive] = useState<boolean | null>(null);
   const [usingSample, setUsingSample] = useState(false);
+  const [nativeAudioActive, setNativeAudioActive] = useState(false);
+  const [carPlayPort, setCarPlayPort] = useState<string | null>(null);
   const [audioState, setAudioState] = useState<string>('idle');
   const [throttleDown, setThrottleDown] = useState(false);
   const [brakeDown, setBrakeDown] = useState(false);
@@ -119,6 +122,7 @@ export const App: React.FC = () => {
   const driveModeRef = useRef<DriveMode>(driveMode);
   const lastPopCountRef = useRef(0);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const startedByCarPlayRef = useRef(false);
 
   settingsRef.current = settings;
   runningRef.current = running;
@@ -219,6 +223,7 @@ export const App: React.FC = () => {
       try {
         await audio.start(withIgnition);
         setWorkletActive(audio.isWorkletActive());
+        setNativeAudioActive(audio.isNativeEngineActive());
         setAudioState(audio.getAudioState());
         await provider.start();
         activeProviderRef.current = provider;
@@ -242,6 +247,7 @@ export const App: React.FC = () => {
   );
 
   const stopEngine = useCallback(() => {
+    startedByCarPlayRef.current = false;
     audioRef.current?.stop();
     activeProviderRef.current.stop();
     demoRef.current.reset();
@@ -257,6 +263,54 @@ export const App: React.FC = () => {
     setStatusText('引擎已熄火');
     releaseWakeLock();
   }, [releaseWakeLock]);
+
+  // 监听 iOS 原生 CarPlay 连接/断开事件，自动切换 GPS 驾驶并点火 / 断开自动熄火
+  useEffect(() => {
+    const handleCarPlay = (ev: CarPlayStateEvent) => {
+      if (ev.connected) {
+        const label = ev.portName || 'CarPlay';
+        setCarPlayPort(label);
+        if (settingsRef.current.autoStartOnCarPlay) {
+          if (!runningRef.current) {
+            startedByCarPlayRef.current = true;
+            setSourceType('gps');
+            void startEngine('gps', true);
+            showToast(`已连接 ${label}，自动开启 GPS 声浪`);
+          } else if (activeProviderRef.current.type === 'demo') {
+            setSourceType('gps');
+            void startEngine('gps', false);
+            showToast(`已连接 ${label}，自动切至 GPS 驾驶`);
+          }
+        }
+      } else {
+        setCarPlayPort(null);
+        if (settingsRef.current.autoStartOnCarPlay && startedByCarPlayRef.current && runningRef.current) {
+          stopEngine();
+          showToast('已断开 CarPlay，引擎自动熄火');
+        }
+      }
+    };
+
+    const pingReady = () => {
+      const bridge = getNativeIosBridge();
+      if (bridge) {
+        try {
+          bridge.postMessage({ cmd: 'ready' });
+        } catch {
+          // 忽略
+        }
+      }
+    };
+
+    window.__onCarPlayStateChange = handleCarPlay;
+    window.__onNativeBridgeReady = pingReady;
+    pingReady();
+
+    return () => {
+      window.__onCarPlayStateChange = undefined;
+      window.__onNativeBridgeReady = undefined;
+    };
+  }, [showToast, startEngine, stopEngine]);
 
   const handleSourceSwitch = useCallback(
     async (next: TelemetrySourceType) => {
@@ -461,10 +515,22 @@ export const App: React.FC = () => {
 
       {/* 状态条 */}
       <div className="status-strip">
-        <span className="status-text">{statusText}</span>
+        <span className="status-text">
+          {carPlayPort ? `[${carPlayPort}] ` : ''}
+          {statusText}
+        </span>
         {workletActive !== null && (
-          <span className={`engine-pill ${usingSample ? 'sample' : workletActive && audioState === 'running' ? 'ok' : 'fallback'}`}>
-            {usingSample ? '★ 实车原录' : workletActive ? '物理内核' : '谐波内核'} · {audioState}
+          <span className={`engine-pill ${usingSample || nativeAudioActive ? 'sample' : workletActive && audioState === 'running' ? 'ok' : 'fallback'}`}>
+            {nativeAudioActive
+              ? usingSample
+                ? '★ 原生实录'
+                : '★ 原生引擎'
+              : usingSample
+                ? '★ 实车原录'
+                : workletActive
+                  ? '物理内核'
+                  : '谐波内核'}{' '}
+            · {audioState}
           </span>
         )}
       </div>
@@ -830,6 +896,18 @@ export const App: React.FC = () => {
                     type="checkbox"
                     checked={settings.motionFusion}
                     onChange={(e) => setSettings((s) => ({ ...s, motionFusion: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="toggle-item">
+                  <div>
+                    <strong>连上 CarPlay 自动点火（断开自动熄火）</strong>
+                    <small>检测到无线/有线 CarPlay 自动切 GPS 并开启声浪（可配快捷指令冷启动）</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.autoStartOnCarPlay}
+                    onChange={(e) => setSettings((s) => ({ ...s, autoStartOnCarPlay: e.target.checked }))}
                   />
                 </label>
 

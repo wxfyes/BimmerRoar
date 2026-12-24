@@ -247,15 +247,40 @@ function createSilentWavUrl(): string {
   return `data:audio/wav;base64,${btoa(bin)}`;
 }
 
+export interface CarPlayStateEvent {
+  connected: boolean;
+  portName: string;
+  isInitial: boolean;
+}
+
+interface NativeIosMessageHandler {
+  postMessage: (msg: Record<string, unknown>) => void;
+}
+
 declare global {
   interface Window {
     __bimmerAudioResume?: () => void;
+    __bimmerNativeBridge?: boolean;
+    __onNativeBridgeReady?: () => void;
+    __onNativeSampleStatus?: (info: { packId: string; ready: boolean }) => void;
+    __onCarPlayStateChange?: (event: CarPlayStateEvent) => void;
+    webkit?: {
+      messageHandlers?: {
+        bimmerNative?: NativeIosMessageHandler;
+      };
+    };
     Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string };
   }
 }
 
+export function getNativeIosBridge(): NativeIosMessageHandler | null {
+  if (typeof window === 'undefined') return null;
+  return window.webkit?.messageHandlers?.bimmerNative ?? null;
+}
+
 function isNativeIosApp(): boolean {
   if (typeof window === 'undefined') return false;
+  if (getNativeIosBridge()) return true;
   if (window.location.protocol === 'capacitor:') return true;
   const cap = window.Capacitor;
   if (cap?.isNativePlatform?.() && cap?.getPlatform?.() === 'ios') return true;
@@ -266,6 +291,8 @@ export class EngineAudio {
   private ctx: AudioContext | null = null;
   private keepAliveAudio: HTMLAudioElement | null = null;
   private running = false;
+  private usingNativeIos = false;
+  private nativeSampleReadyPackId: string | null = null;
   private autoResumeAttempts = 0;
   private autoResumeTimer: number | null = null;
   private workletReady = false;
@@ -368,6 +395,16 @@ export class EngineAudio {
   constructor(initialPreset: CarPreset, initialSettings: AudioSettings) {
     this.preset = initialPreset;
     this.settings = initialSettings;
+    if (typeof window !== 'undefined') {
+      window.__onNativeSampleStatus = (info) => {
+        if (info.ready && info.packId) {
+          this.nativeSampleReadyPackId = info.packId;
+          this.sampleStatusMsg = null;
+        } else if (!info.packId) {
+          this.nativeSampleReadyPackId = null;
+        }
+      };
+    }
   }
 
   public isRunning(): boolean {
@@ -375,10 +412,17 @@ export class EngineAudio {
   }
 
   public isWorkletActive(): boolean {
-    return this.workletReady;
+    return this.usingNativeIos || this.workletReady;
+  }
+
+  public isNativeEngineActive(): boolean {
+    return this.usingNativeIos;
   }
 
   public isUsingRealSample(): boolean {
+    if (this.usingNativeIos) {
+      return Boolean(this.preset.samplePackId && this.nativeSampleReadyPackId === this.preset.samplePackId);
+    }
     return Boolean(this.sampleEngine && this.sampleEngine.isReadyFor(this.preset.samplePackId));
   }
 
@@ -387,7 +431,48 @@ export class EngineAudio {
   }
 
   public getAudioState(): string {
+    if (this.usingNativeIos) {
+      return this.running ? '原生常驻' : 'idle';
+    }
     return this.ctx ? this.ctx.state : 'idle';
+  }
+
+  private postNative(payload: Record<string, unknown>): boolean {
+    const bridge = getNativeIosBridge();
+    if (!bridge) return false;
+    try {
+      bridge.postMessage(payload);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private syncNativePreset(): void {
+    const p = this.preset;
+    const pulse = p.sound.pulse;
+    const pipe1 = pulse.pipes[0] ?? [2.2, 0.52];
+    const pipe2 = pulse.pipes[1] ?? [1.25, 0.36];
+    this.postNative({
+      cmd: 'setPreset',
+      packId: p.samplePackId ?? '',
+      comb: {
+        cylinders: p.cylinders,
+        gains: pulse.gains,
+        offsets: pulse.offsets,
+        roughness: pulse.roughness,
+        width: pulse.width ?? 1.15,
+        maxTau: pulse.maxTau ?? 0.019,
+        noise: pulse.noise ?? 0.22,
+        crackle: pulse.crackle ?? 0.5,
+        direct: pulse.direct ?? 0.44,
+        mech: pulse.mech ?? 0.05,
+        pipeLen1: pipe1[0],
+        pipeFb1: pipe1[1],
+        pipeLen2: pipe2[0],
+        pipeFb2: pipe2[1]
+      }
+    });
   }
 
   private configureAudioSession(): void {
@@ -463,6 +548,26 @@ export class EngineAudio {
   }
 
   public async start(playIgnition = true): Promise<void> {
+    // 原生 iOS IPA 优先启用 Swift AVAudioEngine：完全脱离 WKWebView 锁屏限制，且与汽水音乐/高德导航 100% 稳定混音
+    if (getNativeIosBridge()) {
+      this.usingNativeIos = true;
+      this.running = true;
+      this.idleStillTimer = 0;
+      this.syncNativePreset();
+      this.postNative({
+        cmd: 'start',
+        packId: this.preset.samplePackId ?? ''
+      });
+      if (playIgnition) {
+        if (this.preset.kind === 'ev-jet' || this.preset.id === 'bmw-i3-iconic') {
+          this.playEvBootChime();
+        } else {
+          this.playStarter();
+        }
+      }
+      return;
+    }
+
     this.configureAudioSession();
     this.startCarPlayKeepAlive();
 
@@ -516,6 +621,12 @@ export class EngineAudio {
   }
 
   public async resumeIfNeeded(): Promise<void> {
+    if (this.usingNativeIos) {
+      if (this.running) {
+        this.postNative({ cmd: 'start', packId: this.preset.samplePackId ?? '' });
+      }
+      return;
+    }
     if (this.ctx && this.running) {
       this.configureAudioSession();
       this.startCarPlayKeepAlive();
@@ -534,6 +645,10 @@ export class EngineAudio {
 
   public stop(): void {
     this.running = false;
+    if (this.usingNativeIos) {
+      this.postNative({ cmd: 'stop' });
+      return;
+    }
     this.stopCarPlayKeepAlive();
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
@@ -543,6 +658,9 @@ export class EngineAudio {
 
   public setPreset(preset: CarPreset): void {
     this.preset = preset;
+    if (this.usingNativeIos || getNativeIosBridge()) {
+      this.syncNativePreset();
+    }
     if (this.ctx) {
       this.applyPresetNodes();
     }
@@ -955,6 +1073,10 @@ export class EngineAudio {
 
   /** BMW IconicSounds 专属开机科幻渐强和弦（模拟按宝马蓝色启动键的声音） */
   public playEvBootChime(): void {
+    if (this.usingNativeIos) {
+      this.postNative({ cmd: 'evChime' });
+      return;
+    }
     if (!this.ctx || !this.popBus) return;
     const now = this.ctx.currentTime;
     const notes = [146.83, 220.0, 293.66, 369.99]; // D 大九科幻启动和弦
@@ -978,6 +1100,11 @@ export class EngineAudio {
 
   /** 程序化起动马达音效 */
   public playStarter(): void {
+    if (this.usingNativeIos) {
+      this.postNative({ cmd: 'starter', cylinders: this.preset.cylinders });
+      this.starterFlareTimer = 0.78;
+      return;
+    }
     if (!this.ctx || !this.popBus) return;
     const sr = this.ctx.sampleRate;
     const dur = 0.58;
@@ -1038,8 +1165,19 @@ export class EngineAudio {
 
   /** 触发单次排气管回火放炮（优先使用 100% 真车宝马 M4 GTS 实录采样！） */
   public triggerPop(strength = 1.0): void {
-    if (!this.ctx || !this.popBus || !this.running || !this.settings.popsEnabled) return;
+    if (!this.running || !this.settings.popsEnabled) return;
     if (this.preset.kind === 'ev-jet') return;
+
+    const intensityScale = 0.42 + this.settings.intensity * 0.42;
+    const targetGain = Math.min(0.78, this.preset.sound.pops * strength * intensityScale);
+
+    if (this.usingNativeIos) {
+      const rate = 0.92 + Math.random() * 0.16 + this.settings.tone * 0.08;
+      this.postNative({ cmd: 'pop', strength: targetGain, rate });
+      return;
+    }
+
+    if (!this.ctx || !this.popBus) return;
 
     const pool = this.realPopBuffers.length > 0 ? this.realPopBuffers : this.popBuffers;
     if (pool.length === 0) return;
@@ -1054,8 +1192,6 @@ export class EngineAudio {
 
     const now = this.ctx.currentTime;
     const g = this.ctx.createGain();
-    const intensityScale = 0.42 + this.settings.intensity * 0.42;
-    const targetGain = Math.min(0.78, this.preset.sound.pops * strength * intensityScale);
     // 10ms 极柔起音包络，防止与引擎低频同相叠加瞬时打穿扬声器破音
     g.gain.setValueAtTime(0.001, now);
     g.gain.linearRampToValueAtTime(targetGain, now + 0.01);
@@ -1067,10 +1203,17 @@ export class EngineAudio {
 
   /** 触发涡轮泄压阀（BOV） */
   public triggerBlowOff(boostLevel: number): void {
-    if (!this.ctx || !this.mainComp || !this.noiseBuffer || !this.running) return;
+    if (!this.running) return;
     if (this.preset.kind === 'ev-jet') return;
     const strength = this.preset.sound.blowOff * boostLevel;
     if (strength < 0.08) return;
+
+    if (this.usingNativeIos) {
+      this.postNative({ cmd: 'bov', strength: Math.min(0.45, strength * 0.42) });
+      return;
+    }
+
+    if (!this.ctx || !this.mainComp || !this.noiseBuffer) return;
 
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
@@ -1103,9 +1246,9 @@ export class EngineAudio {
     dt: number,
     driveMode: DriveMode = 'sport'
   ): { bovFired: boolean } {
-    if (!this.ctx || !this.running) return { bovFired: false };
+    if ((!this.ctx && !this.usingNativeIos) || !this.running) return { bovFired: false };
 
-    const now = this.ctx.currentTime;
+    const now = this.ctx ? this.ctx.currentTime : performance.now() / 1000;
     const p = this.preset;
     const s = p.sound;
     const cfg = this.settings;
@@ -1178,7 +1321,8 @@ export class EngineAudio {
     if (cfg.speedBoost && speedKmh > 30) {
       speedDb = Math.min(5, ((speedKmh - 30) / 90) * 5) * (1 - this.coastCalm);
     }
-    this.speedBoostGain?.gain.setTargetAtTime(Math.pow(10, speedDb / 20), now, 0.1);
+    const speedBoostLinear = Math.pow(10, speedDb / 20);
+    this.speedBoostGain?.gain.setTargetAtTime(speedBoostLinear, now, 0.1);
 
     if (cfg.idleMute && speedKmh < 2.2 && loadInput < 0.16 && this.starterFlareTimer <= 0) {
       this.idleStillTimer += dt;
@@ -1186,7 +1330,8 @@ export class EngineAudio {
       this.idleStillTimer = 0;
     }
     const muteFactor = cfg.idleMute && this.idleStillTimer > 2.0 ? 0.0001 : 1.0;
-    this.masterGain?.gain.setTargetAtTime(cfg.volume * muteFactor, now, muteFactor < 0.1 ? 0.45 : 0.04);
+    const masterVol = cfg.volume * muteFactor;
+    this.masterGain?.gain.setTargetAtTime(masterVol, now, muteFactor < 0.1 ? 0.45 : 0.04);
 
     // 定速巡航状态检测：车速 > 18 km/h 且低负载匀速持续 > 1.0s 时自动平滑收阀/退隐（赛道模式几乎不收阀）
     const isSteadyCruise = speedKmh > 18 && !overrun && loadInput < 0.24;
@@ -1312,14 +1457,37 @@ export class EngineAudio {
       this.jetSubGain?.gain.setTargetAtTime(subLvl, now, 0.055);
 
       this.jetMasterBus?.gain.setTargetAtTime(s.gain, now, 0.055);
+      if (this.usingNativeIos) {
+        this.postNative({
+          cmd: 'update',
+          m: 3,
+          run: true,
+          mv: masterVol,
+          sb: speedBoostLinear,
+          jf: fund * regenShift * breath,
+          jcg: chordLevel,
+          jng: jetNoiseLvl,
+          jag: airLvl,
+          jsf: subF,
+          jsg: subLvl,
+          jc: Math.max(130, padCutoff),
+          jm: s.gain,
+          jr0: ratios[0] ?? 1.0,
+          jr1: ratios[1] ?? 1.25,
+          jr2: ratios[2] ?? 1.5,
+          jr3: ratios[3] ?? 2.0
+        });
+      }
       return { bovFired: false };
     }
 
     // =========================================================================
     // 模式 B：真车多转速层实录采样引擎优先接管 (samplePackId 已就绪时)
     // =========================================================================
-    const usingSample = Boolean(this.sampleEngine && this.sampleEngine.isReadyFor(p.samplePackId));
-    if (usingSample && this.sampleEngine) {
+    const usingSample = this.usingNativeIos
+      ? Boolean(p.samplePackId && this.nativeSampleReadyPackId === p.samplePackId)
+      : Boolean(this.sampleEngine && this.sampleEngine.isReadyFor(p.samplePackId));
+    if (usingSample && (this.sampleEngine || this.usingNativeIos)) {
       // 关闭合成引擎底噪，仅保留真车采样 + 轻柔低音炮补底 + 真实涡轮/泄压阀/回火
       this.jetMasterBus?.gain.setTargetAtTime(0.0001, now, 0.03);
       this.engineLevel?.gain.setTargetAtTime(0.0001, now, 0.03);
@@ -1402,7 +1570,25 @@ export class EngineAudio {
 
       // 收油时极轻微的排气气柱音高微呼吸（±0.8%），彻底消灭定频拉平采样的死板电子感
       const sampleRpm = isI3Ev ? rpm : rpm * (1 + flutterSignal * 0.025);
-      this.sampleEngine.update(sampleRpm, load, overrun, sampleLevel, sampleCutoff, lowShelfDb);
+      if (this.usingNativeIos) {
+        this.postNative({
+          cmd: 'update',
+          m: 1,
+          run: true,
+          mv: masterVol,
+          sb: speedBoostLinear,
+          sr: sampleRpm,
+          sl: load,
+          so: overrun,
+          sv: sampleLevel,
+          sc: sampleCutoff,
+          sls: Math.max(-3.0, Math.min(3.5, lowShelfDb)),
+          shp: isI3Ev ? 38 : 78,
+          spr: overrun ? -2.8 : 1.8
+        });
+      } else {
+        this.sampleEngine?.update(sampleRpm, load, overrun, sampleLevel, sampleCutoff, lowShelfDb);
+      }
 
       // 彻底关闭真车采样模式的人工正弦次低音波，杜绝宝马座椅低音炮产生“飞机嗡嗡”车厢共振！
       this.subGain?.gain.setTargetAtTime(0.0001, now, 0.03);
@@ -1420,6 +1606,9 @@ export class EngineAudio {
 
     // 严禁纯电 BMW i3 原厂声浪在采样加载过渡或失败时退化去播 6 缸燃油物理嗡嗡声！
     if (p.id === 'bmw-i3-iconic') {
+      if (this.usingNativeIos) {
+        this.postNative({ cmd: 'update', m: 0, run: true, mv: 0, sb: 1.0 });
+      }
       this.engineLevel?.gain.setTargetAtTime(0.0001, now, 0.02);
       this.subGain?.gain.setTargetAtTime(0.0001, now, 0.02);
       this.intakeGain?.gain.setTargetAtTime(0.0001, now, 0.02);
@@ -1554,22 +1743,47 @@ export class EngineAudio {
       (1 + attackBoost * 0.55);
     this.engineLevel?.gain.setTargetAtTime(levelVal, now, 0.025);
 
+    const scFreq = s.supercharger > 0 ? Math.min(6200, Math.max(220, (rpm / 60) * 3.4 * 12)) : 900;
+    const scGainVal = s.supercharger > 0 ? s.supercharger * (0.25 + 0.75 * load) * rpmNorm * 0.13 : 0;
+    const turboFreq = 1700 + this.boost * 5800;
+    const turboGainVal = overrun ? 0.0001 : s.turbo * this.boost * 0.028 * (1 - this.coastCalm);
+    const intakeGainVal = s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.2 * (1 - this.coastCalm);
+
+    if (this.usingNativeIos) {
+      this.postNative({
+        cmd: 'update',
+        m: 2,
+        run: true,
+        mv: masterVol,
+        sb: speedBoostLinear,
+        cr: rpm,
+        cl: Math.min(1, load + attackBoost * 0.5),
+        co: overrun,
+        cv: levelVal,
+        cc: onCutoff,
+        csf: subFreq,
+        csg: subAmount,
+        ctf: turboFreq,
+        ctg: turboGainVal,
+        cscf: scFreq,
+        cscg: scGainVal,
+        cig: intakeGainVal,
+        cp: cfg.popsEnabled
+      });
+      return { bovFired };
+    }
+
     // 6. 进气 / 涡轮 / 机增（收油时立刻静音纯正弦涡轮啸叫，彻底杜绝喷气机降落音）
     this.intakeFilter?.frequency.setTargetAtTime(Math.min(6200, Math.max(240, firingFreq * 4.5)), now, 0.03);
-    this.intakeGain?.gain.setTargetAtTime(s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.2 * (1 - this.coastCalm), now, 0.03);
+    this.intakeGain?.gain.setTargetAtTime(intakeGainVal, now, 0.03);
 
-    this.turboOsc?.frequency.setTargetAtTime(1700 + this.boost * 5800, now, 0.04);
-    this.turboGain?.gain.setTargetAtTime(
-      overrun ? 0.0001 : s.turbo * this.boost * 0.028 * (1 - this.coastCalm),
-      now,
-      0.03
-    );
+    this.turboOsc?.frequency.setTargetAtTime(turboFreq, now, 0.04);
+    this.turboGain?.gain.setTargetAtTime(turboGainVal, now, 0.03);
 
     if (s.supercharger > 0) {
-      const scFreq = Math.min(6200, Math.max(220, (rpm / 60) * 3.4 * 12));
       this.scOsc?.frequency.setTargetAtTime(scFreq, now, 0.02);
       this.scFilter?.frequency.setTargetAtTime(scFreq, now, 0.02);
-      this.scGain?.gain.setTargetAtTime(s.supercharger * (0.25 + 0.75 * load) * rpmNorm * 0.13, now, 0.03);
+      this.scGain?.gain.setTargetAtTime(scGainVal, now, 0.03);
     } else {
       this.scGain?.gain.setTargetAtTime(0, now, 0.03);
     }
@@ -1584,6 +1798,7 @@ export class EngineAudio {
       this.autoResumeTimer = null;
     }
     window.__bimmerAudioResume = undefined;
+    window.__onNativeSampleStatus = undefined;
     this.sampleEngine?.dispose();
     if (this.ctx) {
       void this.ctx.close();

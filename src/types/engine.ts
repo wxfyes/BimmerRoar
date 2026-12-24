@@ -79,6 +79,7 @@ export interface AudioSettings {
   idleMute: boolean; // 停车怠速静音
   motionFusion: boolean; // GPS + 手机加速度计融合提速
   speedCalib: number; // -0.1 ~ +0.1
+  autoStartOnCarPlay: boolean; // 连上 CarPlay 自动点火驾驶，断开自动熄火
 }
 
 export interface TelemetrySample {

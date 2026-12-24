@@ -1,24 +1,47 @@
 import UIKit
 import AVFoundation
 import CoreLocation
+import WebKit
 import Capacitor
 
+/// 弱引用代理，防止 WKUserContentController 强持有 AppDelegate 导致循环引用
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var delegate: WKScriptMessageHandler?
+    init(delegate: WKScriptMessageHandler) {
+        self.delegate = delegate
+    }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        delegate?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 @UIApplicationMain
-class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate {
+class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate, WKScriptMessageHandler {
 
     var window: UIWindow?
     private let locationManager = CLLocationManager()
     private var bgTickTimer: DispatchSourceTimer?
     private var isInBackground = false
+    private var isBgTickInFlight = false
+    private var bgTickStartTime: TimeInterval = 0
+
     private var pendingResumeWork: DispatchWorkItem?
     private var lastAutoResumeTime: TimeInterval = 0
     private var rapidInterruptCount: Int = 0
 
+    // WKWebView 原生音频桥接状态
+    private let bridgeMessageName = "bimmerNative"
+    private weak var attachedWebView: WKWebView?
+
+    // CarPlay 路由监测状态（零 Entitlement，无线/有线 CarPlay 全支持）
+    private var isCarPlayConnected = false
+    private var currentCarPlayPortName = ""
+    private var pendingCarPlayWork: DispatchWorkItem?
+
+    // MARK: - AVAudioSession 配置（.playback + .mixWithOthers，绝不顶停汽水音乐与高德导航）
     private func configureCarPlayAudioSession(activate: Bool = true) {
         let session = AVAudioSession.sharedInstance()
         do {
-            // 始终使用 .playback + .mixWithOthers：
-            // 既支持锁屏/后台/无线 CarPlay 发声，又绝不顶停汽水音乐与高德导航
             try session.setCategory(
                 .playback,
                 mode: .default,
@@ -59,6 +82,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.configureCarPlayAudioSession(activate: true)
+            NativeRoarEngine.shared.ensureRunningIfActive()
             self.evalInWebView("window.__bimmerAudioResume && window.__bimmerAudioResume();")
         }
         pendingResumeWork = work
@@ -76,7 +100,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
 
         if type == .began {
             // 汽水音乐/网易云等音乐 App 开始播放时会触发 .began 且不会发 .ended；
-            // 延迟 0.65s 以纯 .mixWithOthers 模式无感拉回声浪，与音乐叠加共存（绝不暂停音乐）。
+            // 延迟 0.55s 以纯 .mixWithOthers 模式无感拉回原生 AVAudioEngine，与音乐完美叠加共存。
             // 若短时间内被连续强行打断（如接听电话），自动退避避免反复抢焦点。
             if now - lastAutoResumeTime < 2.2 {
                 rapidInterruptCount += 1
@@ -87,7 +111,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
                 return
             }
             lastAutoResumeTime = now
-            scheduleMixResume(delay: 0.65)
+            scheduleMixResume(delay: 0.55)
         } else if type == .ended {
             rapidInterruptCount = 0
             scheduleMixResume(delay: 0.25)
@@ -95,16 +119,255 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     }
 
     @objc private func handleAudioRouteChange(_ notification: Notification) {
-        // 连接/切换无线 CarPlay、蓝牙车载音响时重新确保混音会话活跃
+        // 连接/切换无线 CarPlay、蓝牙车载音响时重新确保混音会话与原生引擎活跃
         rapidInterruptCount = 0
-        scheduleMixResume(delay: 0.4)
+        scheduleMixResume(delay: 0.35)
+        checkCarPlayRouteChange(isInitial: false)
     }
 
     @objc private func handleMediaServicesReset(_ notification: Notification) {
         rapidInterruptCount = 0
+        configureCarPlayAudioSession(activate: true)
+        NativeRoarEngine.shared.handleMediaServicesReset()
         scheduleMixResume(delay: 0.5)
     }
 
+    // MARK: - CarPlay 无线/有线连接检测
+    private func inspectCurrentCarPlayRoute() -> (connected: Bool, portName: String) {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        for out in outputs {
+            if out.portType == .carAudio || out.portName.lowercased().contains("carplay") {
+                return (true, out.portName.isEmpty ? "CarPlay" : out.portName)
+            }
+        }
+        return (false, "")
+    }
+
+    private func checkCarPlayRouteChange(isInitial: Bool) {
+        let status = inspectCurrentCarPlayRoute()
+
+        if isInitial {
+            isCarPlayConnected = status.connected
+            currentCarPlayPortName = status.portName
+            notifyCarPlayStateToWeb(connected: status.connected, portName: status.portName, isInitial: true)
+            return
+        }
+
+        pendingCarPlayWork?.cancel()
+        if status.connected {
+            // 连接 CarPlay：短防抖 0.35s，确认路由稳定后立刻通知前端自动点火
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                let confirmed = self.inspectCurrentCarPlayRoute()
+                guard confirmed.connected else { return }
+                let changed = !self.isCarPlayConnected || self.currentCarPlayPortName != confirmed.portName
+                self.isCarPlayConnected = true
+                self.currentCarPlayPortName = confirmed.portName
+                if changed {
+                    self.configureCarPlayAudioSession(activate: true)
+                    self.locationManager.startUpdatingLocation()
+                    self.notifyCarPlayStateToWeb(connected: true, portName: confirmed.portName, isInitial: false)
+                }
+            }
+            pendingCarPlayWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        } else if isCarPlayConnected {
+            // 断开 CarPlay：防抖 2.5s（避免接电话/切换语音助手短暂离开路由导致误熄火）
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                let confirmed = self.inspectCurrentCarPlayRoute()
+                if !confirmed.connected && self.isCarPlayConnected {
+                    self.isCarPlayConnected = false
+                    self.currentCarPlayPortName = ""
+                    self.notifyCarPlayStateToWeb(connected: false, portName: "", isInitial: false)
+                }
+            }
+            pendingCarPlayWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+        }
+    }
+
+    private func notifyCarPlayStateToWeb(connected: Bool, portName: String, isInitial: Bool) {
+        let payload: [String: Any] = [
+            "connected": connected,
+            "portName": portName,
+            "isInitial": isInitial
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        evalInWebView("window.__onCarPlayStateChange && window.__onCarPlayStateChange(\(json));")
+    }
+
+    // MARK: - WKWebView 桥接绑定与指令分发
+    private func attachWebViewBridgeIfNeeded() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self,
+                  let rootVC = self.window?.rootViewController as? CAPBridgeViewController,
+                  let webView = rootVC.webView else { return }
+
+            if self.attachedWebView === webView { return }
+
+            let ucc = webView.configuration.userContentController
+            ucc.removeScriptMessageHandler(forName: self.bridgeMessageName)
+            ucc.add(WeakScriptMessageHandler(delegate: self), name: self.bridgeMessageName)
+            self.attachedWebView = webView
+
+            webView.evaluateJavaScript("window.__bimmerNativeBridge = true; window.__onNativeBridgeReady && window.__onNativeBridgeReady();", completionHandler: nil)
+            self.checkCarPlayRouteChange(isInitial: true)
+        }
+    }
+
+    private func scheduleBridgeAttachmentRetries() {
+        for delay in [0.05, 0.25, 0.7, 1.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.attachWebViewBridgeIfNeeded()
+            }
+        }
+    }
+
+    private func asDouble(_ val: Any?, _ def: Double) -> Double {
+        if let n = val as? NSNumber { return n.doubleValue }
+        if let d = val as? Double { return d }
+        return def
+    }
+
+    private func asInt(_ val: Any?, _ def: Int) -> Int {
+        if let n = val as? NSNumber { return n.intValue }
+        if let i = val as? Int { return i }
+        return def
+    }
+
+    private func asBool(_ val: Any?, _ def: Bool) -> Bool {
+        if let b = val as? Bool { return b }
+        if let n = val as? NSNumber { return n.boolValue }
+        return def
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == bridgeMessageName,
+              let body = message.body as? [String: Any],
+              let cmd = body["cmd"] as? String else { return }
+
+        switch cmd {
+        case "ready":
+            checkCarPlayRouteChange(isInitial: true)
+
+        case "start":
+            configureCarPlayAudioSession(activate: true)
+            NativeRoarEngine.shared.start()
+            if let packId = body["packId"] as? String, !packId.isEmpty {
+                NativeRoarEngine.shared.loadSamplePack(packId) { [weak self] ok, loadedId in
+                    self?.notifySampleStatusToWeb(packId: loadedId ?? packId, ready: ok)
+                }
+            }
+
+        case "stop":
+            NativeRoarEngine.shared.stop()
+
+        case "setPreset":
+            let packId = body["packId"] as? String
+            if let packId = packId, !packId.isEmpty {
+                NativeRoarEngine.shared.loadSamplePack(packId) { [weak self] ok, loadedId in
+                    self?.notifySampleStatusToWeb(packId: loadedId ?? packId, ready: ok)
+                }
+            } else {
+                NativeRoarEngine.shared.loadSamplePack(nil)
+                notifySampleStatusToWeb(packId: "", ready: false)
+            }
+            if let comb = body["comb"] as? [String: Any] {
+                var spec = CombustionPresetSpec()
+                spec.cylinders = asInt(comb["cylinders"], 6)
+                if let g = comb["gains"] as? [NSNumber] { spec.gains = g.map { $0.floatValue } }
+                if let o = comb["offsets"] as? [NSNumber] { spec.offsets = o.map { $0.floatValue } }
+                spec.roughness = Float(asDouble(comb["roughness"], 0.24))
+                spec.width = Float(asDouble(comb["width"], 1.15))
+                spec.maxTau = Float(asDouble(comb["maxTau"], 0.019))
+                spec.noise = Float(asDouble(comb["noise"], 0.22))
+                spec.crackle = Float(asDouble(comb["crackle"], 0.5))
+                spec.direct = Float(asDouble(comb["direct"], 0.44))
+                spec.mech = Float(asDouble(comb["mech"], 0.05))
+                spec.pipeLen1 = Float(asDouble(comb["pipeLen1"], 2.2))
+                spec.pipeFb1 = Float(asDouble(comb["pipeFb1"], 0.52))
+                spec.pipeLen2 = Float(asDouble(comb["pipeLen2"], 1.25))
+                spec.pipeFb2 = Float(asDouble(comb["pipeFb2"], 0.36))
+                NativeRoarEngine.shared.setCombustionPreset(spec)
+            }
+
+        case "update":
+            var params = NativeAudioFrameParams()
+            let modeInt = asInt(body["m"], 0)
+            params.mode = NativeRenderMode(rawValue: modeInt) ?? .silence
+            params.running = asBool(body["run"], true)
+            params.masterVolume = Float(asDouble(body["mv"], 0))
+            params.speedBoostGain = Float(asDouble(body["sb"], 1.0))
+
+            params.sampleRpm = Float(asDouble(body["sr"], 800))
+            params.sampleLoad = Float(asDouble(body["sl"], 0))
+            params.sampleOverrun = asBool(body["so"], false)
+            params.sampleLevel = Float(asDouble(body["sv"], 0))
+            params.sampleCutoffHz = Float(asDouble(body["sc"], 4000))
+            params.sampleLowShelfDb = Float(asDouble(body["sls"], 0))
+            params.sampleHighpassHz = Float(asDouble(body["shp"], 78))
+            params.samplePresenceDb = Float(asDouble(body["spr"], 1.8))
+
+            params.combRpm = Float(asDouble(body["cr"], 800))
+            params.combLoad = Float(asDouble(body["cl"], 0))
+            params.combOverrun = asBool(body["co"], false)
+            params.combLevel = Float(asDouble(body["cv"], 0))
+            params.combCutoffHz = Float(asDouble(body["cc"], 1600))
+            params.combSubFreq = Float(asDouble(body["csf"], 65))
+            params.combSubGain = Float(asDouble(body["csg"], 0))
+            params.combTurboFreq = Float(asDouble(body["ctf"], 2400))
+            params.combTurboGain = Float(asDouble(body["ctg"], 0))
+            params.combScFreq = Float(asDouble(body["cscf"], 900))
+            params.combScGain = Float(asDouble(body["cscg"], 0))
+            params.combIntakeGain = Float(asDouble(body["cig"], 0))
+            params.combPopsEnabled = asBool(body["cp"], false)
+
+            params.jetFundHz = Float(asDouble(body["jf"], 60))
+            params.jetChordGain = Float(asDouble(body["jcg"], 0))
+            params.jetNoiseGain = Float(asDouble(body["jng"], 0))
+            params.jetAirGain = Float(asDouble(body["jag"], 0))
+            params.jetSubFreq = Float(asDouble(body["jsf"], 60))
+            params.jetSubGain = Float(asDouble(body["jsg"], 0))
+            params.jetCutoffHz = Float(asDouble(body["jc"], 500))
+            params.jetMasterGain = Float(asDouble(body["jm"], 0))
+            params.jetRatio0 = Float(asDouble(body["jr0"], 1.0))
+            params.jetRatio1 = Float(asDouble(body["jr1"], 1.25))
+            params.jetRatio2 = Float(asDouble(body["jr2"], 1.5))
+            params.jetRatio3 = Float(asDouble(body["jr3"], 2.0))
+
+            NativeRoarEngine.shared.updateFrame(params)
+
+        case "pop":
+            let strength = Float(asDouble(body["strength"], 0.6))
+            let rate = Float(asDouble(body["rate"], 1.0))
+            NativeRoarEngine.shared.triggerPop(strength: strength, rate: rate)
+
+        case "bov":
+            let strength = Float(asDouble(body["strength"], 0.35))
+            NativeRoarEngine.shared.triggerBlowOff(strength: strength)
+
+        case "starter":
+            let cyl = asInt(body["cylinders"], 6)
+            NativeRoarEngine.shared.playStarter(cylinders: cyl)
+
+        case "evChime":
+            NativeRoarEngine.shared.playEvBootChime()
+
+        default:
+            break
+        }
+    }
+
+    private func notifySampleStatusToWeb(packId: String, ready: Bool) {
+        let payload: [String: Any] = ["packId": packId, "ready": ready]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        evalInWebView("window.__onNativeSampleStatus && window.__onNativeSampleStatus(\(json));")
+    }
+
+    // MARK: - 后台定位与锁屏 20Hz 引擎驱动
     private func configureNativeLocation() {
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
@@ -124,13 +387,26 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         }
     }
 
-    /** 锁屏/进入后台后由原生 DispatchSourceTimer 接管 20Hz 引擎步进，打破 WKWebView 冻结 setInterval 的限制 */
+    /** 锁屏/进入后台后由原生 DispatchSourceTimer 接管 20Hz 引擎步进（带防重入保护），驱动原生 AVAudioEngine 实时变调换挡 */
     private func startBackgroundTicker() {
         stopBackgroundTicker()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
         timer.schedule(deadline: .now() + 0.05, repeating: 0.05)
         timer.setEventHandler { [weak self] in
-            self?.evalInWebView("window.__bimmerNativeTick && window.__bimmerNativeTick(0.05);")
+            DispatchQueue.main.async {
+                guard let self = self,
+                      let rootVC = self.window?.rootViewController as? CAPBridgeViewController,
+                      let webView = rootVC.webView else { return }
+                let now = Date().timeIntervalSince1970
+                if self.isBgTickInFlight && (now - self.bgTickStartTime) < 0.25 {
+                    return
+                }
+                self.isBgTickInFlight = true
+                self.bgTickStartTime = now
+                webView.evaluateJavaScript("window.__bimmerNativeTick && window.__bimmerNativeTick(0.05);") { [weak self] _, _ in
+                    self?.isBgTickInFlight = false
+                }
+            }
         }
         timer.resume()
         bgTickTimer = timer
@@ -139,6 +415,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     private func stopBackgroundTicker() {
         bgTickTimer?.cancel()
         bgTickTimer = nil
+        isBgTickInFlight = false
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -153,7 +430,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
             ts
         )
         evalInWebView(js)
-        // 后台收到新 GPS 帧时立即推进一次物理与音频参数
         if isInBackground {
             evalInWebView("window.__bimmerNativeTick && window.__bimmerNativeTick(0.05);")
         }
@@ -166,21 +442,26 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         }
     }
 
+    // MARK: - 生命周期
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         configureCarPlayAudioSession()
         registerAudioObservers()
         configureNativeLocation()
         UIApplication.shared.isIdleTimerDisabled = true
+        scheduleBridgeAttachmentRetries()
         return true
     }
 
     func applicationWillResignActive(_ application: UIApplication) {
-        // 保持音频会话与定位活跃
+        // 即将锁屏/切后台瞬间立刻加固音频会话，防止系统回收
+        configureCarPlayAudioSession(activate: true)
+        NativeRoarEngine.shared.ensureRunningIfActive()
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
         isInBackground = true
         configureCarPlayAudioSession(activate: true)
+        NativeRoarEngine.shared.ensureRunningIfActive()
         locationManager.startUpdatingLocation()
         startBackgroundTicker()
     }
@@ -195,15 +476,19 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         isInBackground = false
         rapidInterruptCount = 0
         stopBackgroundTicker()
+        attachWebViewBridgeIfNeeded()
         configureCarPlayAudioSession(activate: true)
+        NativeRoarEngine.shared.ensureRunningIfActive()
         evalInWebView("window.__bimmerAudioResume && window.__bimmerAudioResume();")
         locationManager.startUpdatingLocation()
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
         pendingResumeWork?.cancel()
+        pendingCarPlayWork?.cancel()
         NotificationCenter.default.removeObserver(self)
         stopBackgroundTicker()
+        NativeRoarEngine.shared.stop()
         locationManager.stopUpdatingLocation()
     }
 
