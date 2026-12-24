@@ -19,67 +19,67 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     rpmWeight: 0.36,
     rpmExp: 1.0,
     loadWeight: 0.48,
-    cruiseAtten: 0.56,
+    cruiseAtten: 0.78,
     coastAtten: 0.42,
     highFreqScale: 0.95,
     subBassScale: 0.95,
     volScale: 1.0
   },
   'oem-clean': {
-    // 德系原厂纯净（M340i / RS3 / S4 / E53 / Panamera GTS / 高尔夫 R）：巡航智能关阀极安静、收油保留沉稳反拖
+    // 德系原厂纯净（M340i / RS3 / S4 / E53 / Panamera GTS / 高尔夫 R）：巡航彻底关阀几乎隐身
     baseVol: 0.28,
     rpmWeight: 0.34,
     rpmExp: 1.1,
     loadWeight: 0.44,
-    cruiseAtten: 0.68,
+    cruiseAtten: 0.88,
     coastAtten: 0.34,
     highFreqScale: 0.88,
     subBassScale: 0.85,
     volScale: 0.92
   },
   'turbo-perf': {
-    // 涡轮性能（M4 / M5 / X5 M / AMG GT / 765LT / 911 Turbo S / GT-R）：定速关阀低沉退隐、踩油秒开阀爆发
+    // 涡轮性能（M4 / M5 / X5 M / AMG GT / 765LT / 911 Turbo S / GT-R）：定速深度关阀退隐、踩油 0.05s 秒开阀爆发
     baseVol: 0.36,
     rpmWeight: 0.36,
     rpmExp: 1.05,
     loadWeight: 0.42,
-    cruiseAtten: 0.58,
+    cruiseAtten: 0.82,
     coastAtten: 0.30,
     highFreqScale: 1.05,
     subBassScale: 1.05,
     volScale: 1.05
   },
   'na-highrev': {
-    // 自吸高转超跑（M3 E92 / M5 E60 / SVJ / GT3 RS / STO / 458）：巡航收阀不嘶吼、拉高转非线性爆发
+    // 自吸高转超跑（M3 E92 / M5 E60 / SVJ / GT3 RS / STO / 458）：定速彻底关阀不嘶吼、拉高转非线性爆发
     baseVol: 0.28,
     rpmWeight: 0.52,
     rpmExp: 1.42,
     loadWeight: 0.34,
-    cruiseAtten: 0.56,
+    cruiseAtten: 0.82,
     coastAtten: 0.32,
     highFreqScale: 1.22,
     subBassScale: 0.72,
     volScale: 1.05
   },
   'muscle-sc': {
-    // 美式机械增压肌肉（地狱猫 Hellcat）：6.2L V8 浑厚主角、巡航关阀留醇厚低吟
+    // 美式机械增压肌肉（地狱猫 Hellcat）：6.2L V8 浑厚主角、巡航深度关阀留极轻温润底吟
     baseVol: 0.40,
     rpmWeight: 0.34,
     rpmExp: 1.0,
     loadWeight: 0.42,
-    cruiseAtten: 0.52,
+    cruiseAtten: 0.78,
     coastAtten: 0.28,
     highFreqScale: 0.98,
     subBassScale: 1.15,
     volScale: 1.10
   },
   'fx-special': {
-    // 特殊音效/放炮（GTI 放炮 / 宽体机起飞）：巡航深度退隐，踩油瞬间爆发
+    // 特殊音效/放炮（GTI 放炮 / 宽体机起飞）：定速彻底退隐静音，踩油瞬间爆发
     baseVol: 0.28,
     rpmWeight: 0.38,
     rpmExp: 1.18,
     loadWeight: 0.48,
-    cruiseAtten: 0.72,
+    cruiseAtten: 0.90,
     coastAtten: 0.38,
     highFreqScale: 1.08,
     subBassScale: 1.0,
@@ -1403,15 +1403,15 @@ export class EngineAudio {
     const launchBoost = isLaunch ? 1.08 : 1.0;
     const brakeAtten = isBraking ? 0.94 : 1.0;
 
-    // 四个驾驶模式的真实听感标定（含全速域定速巡航主动排气阀门关阀深度：只要定速哪怕 40 km/h 都会智能关阀退隐）
+    // 四个驾驶模式的真实听感标定（真·主动排气彻底关阀：定速稳住即深度退隐 78%~88%，一踩油门 0.05s 瞬间满血爆发）
     const modeSpec =
       driveMode === 'eco'
         ? { vol: 0.56, cut: 0.54, sub: 0.55, cruiseCalmMax: 1.0, jetEnergy: 0.52, jetAir: 0.4 }
         : driveMode === 'comfort'
-          ? { vol: 0.8, cut: 0.78, sub: 0.82, cruiseCalmMax: 0.95, jetEnergy: 0.8, jetAir: 0.72 }
+          ? { vol: 0.8, cut: 0.78, sub: 0.82, cruiseCalmMax: 0.98, jetEnergy: 0.8, jetAir: 0.72 }
           : driveMode === 'track'
-            ? { vol: 1.24, cut: 1.38, sub: 1.28, cruiseCalmMax: 0.4, jetEnergy: 1.28, jetAir: 1.35 }
-            : { vol: 1.05, cut: 1.12, sub: 1.08, cruiseCalmMax: 0.85, jetEnergy: 1.05, jetAir: 1.05 };
+            ? { vol: 1.24, cut: 1.38, sub: 1.28, cruiseCalmMax: 0.55, jetEnergy: 1.28, jetAir: 1.35 }
+            : { vol: 1.05, cut: 1.12, sub: 1.08, cruiseCalmMax: 0.94, jetEnergy: 1.05, jetAir: 1.05 };
 
     // 真实座舱静止怠速状态：
     // - 纯电车型 (bmw-i3-iconic / ev-jet)：严格遵循真电车物理铁律——只要车速 < 2.5 km/h（车轮未真正转动），强制 100% 绝对静音！
@@ -1862,7 +1862,7 @@ export class EngineAudio {
     const idleCutMul = 1 - this.idleCalm * 0.62;
     const coastLevelMul = Math.max(0.42, (1 - this.coastCalm * cls.coastAtten) * (1 + flutterSignal * 0.7) * (1 - liftOffWave * 0.08));
     const coastCutMul = Math.max(0.48, (1 - this.coastCalm * (isBraking ? 0.44 : 0.36)) * (1 + flutterSignal * 0.85 - liftOffWave * 0.14));
-    const cruiseCutAtten = Math.min(0.68, cls.cruiseAtten * 0.95);
+    const cruiseCutAtten = Math.min(0.8, cls.cruiseAtten * 0.96);
     const cruiseBreathAmp = 1 + cruiseBreathWave * 0.04 * this.cruiseCalm;
     const valveCutoffScale = modeSpec.cut * cls.highFreqScale * highRevBright * (1 - this.cruiseCalm * cruiseCutAtten) * idleCutMul * coastCutMul;
     const valveLevelScale = modeSpec.vol * cls.volScale * launchBoost * brakeAtten * (1 - this.cruiseCalm * cls.cruiseAtten) * cruiseBreathAmp * idleLevelMul * coastLevelMul;
@@ -1907,7 +1907,7 @@ export class EngineAudio {
       cls.subBassScale *
       cfg.subBass *
       modeSpec.sub *
-      (1 - this.cruiseCalm * cls.cruiseAtten) *
+      (1 - this.cruiseCalm * Math.min(0.9, cls.cruiseAtten * 1.05)) *
       (1 - this.idleCalm * 0.88) *
       (1 - this.coastCalm * 0.82);
     const subAmount = Math.min(

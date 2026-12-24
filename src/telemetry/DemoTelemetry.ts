@@ -54,9 +54,9 @@ export class DemoTelemetry implements TelemetryProvider {
     this.previewTimer = 0;
     this.manualThrottle = 0;
     this.cruiseTargetKmh = kmh;
-    if (kmh !== null && this.speedMs * 3.6 < kmh * 0.75) {
-      // 点定速按钮时直接顺滑切入接近目标车速，方便马上试听巡航质感
-      this.speedMs = (kmh * 0.92) / 3.6;
+    if (kmh !== null && this.speedMs * 3.6 < kmh * 0.85) {
+      // 点定速按钮时直接切入接近目标车速，方便马上试听定速关阀静谧质感与踩油秒开阀反差
+      this.speedMs = (kmh * 0.98) / 3.6;
     }
   }
 
