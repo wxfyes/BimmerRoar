@@ -22,7 +22,7 @@ export class BleObdTelemetry implements TelemetryProvider {
 
   public async start(): Promise<void> {
     if (!BleObdTelemetry.isWebBluetoothSupported()) {
-      this.status = 'iOS 浏览器暂不支持 Web Bluetooth，打包原生 App 后可零延迟直连宝马 OBD-II';
+      this.status = '未连接 BLE OBD（当前自动使用 GPS + 陀螺仪虚拟油门）';
       throw new Error(this.status);
     }
 

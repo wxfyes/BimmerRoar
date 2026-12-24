@@ -236,8 +236,14 @@ export const App: React.FC = () => {
       } catch (err) {
         const msg = err instanceof Error ? err.message : '启动失败';
         showToast(msg);
-        // 若 GPS 或 OBD 启动失败，自动回退演示模式避免无声
-        if (targetSource !== 'demo') {
+        // 若 GPS 或 OBD 启动失败，自动优雅降级避免无声
+        if (targetSource === 'obd') {
+          activeProviderRef.current = gpsRef.current;
+          setSourceType('gps');
+          void gpsRef.current.start().catch(() => {});
+          setStatusText('未连接 OBD · 已自动切换 GPS 虚拟油门');
+          setRunning(true);
+        } else if (targetSource !== 'demo') {
           activeProviderRef.current = demoRef.current;
           setSourceType('demo');
           setStatusText('已回退演示模式 · ' + msg);
@@ -263,6 +269,7 @@ export const App: React.FC = () => {
     setCruiseSpeed(null);
     setManualThrottle(0);
     setLiveZeroTo100(null);
+    setSnap({ ...INITIAL_SNAP, rpm: 0, load: 0, accelMs2: 0, speedKmh: 0, driveState: 'idle' });
     runStartPerfRef.current = null;
     armedForRunRef.current = true;
     setStatusText('引擎已熄火');
@@ -436,13 +443,13 @@ export const App: React.FC = () => {
         runStartPerfRef.current = now;
       } else if (runStartPerfRef.current !== null) {
         const elapsed = (now - runStartPerfRef.current) / 1000;
-        if (nextSnap.speedKmh >= 100) {
+        if (nextSnap.speedKmh >= 100 && !sample.signalLost) {
           setBestZeroTo100((prev) => (prev === null || elapsed < prev ? elapsed : prev));
           setLiveZeroTo100(elapsed);
           armedForRunRef.current = false;
           runStartPerfRef.current = null;
-        } else if (elapsed > 18 || nextSnap.accelMs2 < -0.5) {
-          // 超过 18 秒未破百或松油减速，自动取消本次计时避免界面一直读秒
+        } else if (sample.signalLost || elapsed > 18 || nextSnap.accelMs2 < -0.5) {
+          // 隧道丢信号、超过 18 秒未破百或松油减速，自动取消本次计时避免输出假成绩
           runStartPerfRef.current = null;
           setLiveZeroTo100(null);
         }
@@ -572,9 +579,11 @@ export const App: React.FC = () => {
             preset={preset}
             snap={snap}
             running={running}
+            sourceType={sourceType}
             popFlash={popFlash}
             bestZeroTo100={bestZeroTo100}
             liveZeroTo100={liveZeroTo100}
+            zeroTo100Armed={armedForRunRef.current}
           />
 
           {/* 核心控制栏：数据源 + 驾驶模式 + 点火键 */}

@@ -1,27 +1,64 @@
 import React from 'react';
-import type { CarPreset, GearboxSnapshot } from '../types/engine';
+import type { CarPreset, DriveState, GearboxSnapshot, TelemetrySourceType } from '../types/engine';
 
 interface Props {
   preset: CarPreset;
   snap: GearboxSnapshot;
   running: boolean;
+  sourceType: TelemetrySourceType;
   popFlash: boolean;
   bestZeroTo100: number | null;
   liveZeroTo100: number | null;
+  zeroTo100Armed: boolean;
 }
+
+const DRIVE_STATE_LABEL: Record<DriveState, string> = {
+  idle: '原地怠速',
+  launch: '起步爆发',
+  accelerate: '持续加速',
+  cruise: '匀速巡航',
+  coast: '收油滑行',
+  brake: '刹车降挡',
+  corner: '弯道稳态',
+  signal_lost: 'GPS 弱信号'
+};
 
 export const MClusterGauge: React.FC<Props> = ({
   preset,
   snap,
   running,
+  sourceType,
   popFlash,
   bestZeroTo100,
-  liveZeroTo100
+  liveZeroTo100,
+  zeroTo100Armed
 }) => {
   const maxScaleRpm = Math.ceil(preset.redlineRpm / 1000) * 1000;
-  const rpmRatio = Math.max(0, Math.min(1, snap.rpm / maxScaleRpm));
+  const displayRpm = running ? snap.rpm : 0;
+  const rpmRatio = Math.max(0, Math.min(1, displayRpm / maxScaleRpm));
   const redZoneRatio = Math.min(0.92, (preset.redlineRpm * 0.88) / maxScaleRpm);
-  const gForce = snap.accelMs2 / 9.81;
+
+  // 静止死区校准：熄火直接归零；原地静止 (<1.5 km/h 且无明显油门) 过滤微小传感器漂移
+  const isAtRest = !running || (snap.speedKmh < 1.5 && snap.load < 0.08);
+  const rawG = running ? snap.accelMs2 / 9.81 : 0;
+  const displayG = isAtRest || Math.abs(rawG) < 0.04 ? 0 : rawG;
+  const displayLoad = !running ? 0 : isAtRest && snap.load < 0.06 ? 0 : snap.load;
+  const displaySpeed = running ? Math.round(snap.speedKmh) : 0;
+
+  const throttleLabel =
+    sourceType === 'gps' ? '虚拟油门' : sourceType === 'obd' ? 'OBD 踏板' : '模拟油门';
+
+  const stateHint = !running
+    ? '待机中 · 点击点火'
+    : snap.shifting === 'up'
+      ? '升挡断油'
+      : snap.shifting === 'down'
+        ? '降挡补油'
+        : snap.driveState
+          ? DRIVE_STATE_LABEL[snap.driveState]
+          : snap.overrun
+            ? '收油滑行'
+            : '×1000 r/min';
 
   // 240° 仪表圆弧计算
   const radius = 122;
@@ -31,7 +68,7 @@ export const MClusterGauge: React.FC<Props> = ({
   const sweepAngle = 240;
 
   const polarToCartesian = (angleDeg: number, r = radius) => {
-    const rad = ((angleDeg - 0) * Math.PI) / 180;
+    const rad = (angleDeg * Math.PI) / 180;
     return {
       x: cx + r * Math.cos(rad),
       y: cy + r * Math.sin(rad)
@@ -54,7 +91,7 @@ export const MClusterGauge: React.FC<Props> = ({
 
   return (
     <div
-      className={`cluster-card ${snap.revLimiter ? 'is-redline' : ''} ${popFlash ? 'is-pop' : ''}`}
+      className={`cluster-card ${running && snap.revLimiter ? 'is-redline' : ''} ${popFlash ? 'is-pop' : ''}`}
       style={{ '--accent': preset.accent } as React.CSSProperties}
     >
       <div className="cluster-glow" />
@@ -129,13 +166,13 @@ export const MClusterGauge: React.FC<Props> = ({
 
         {/* 仪表中央数字显示 */}
         <div className="gauge-center">
-          <div className={`gear-badge ${snap.shifting !== 'none' ? `shift-${snap.shifting}` : ''}`}>
+          <div className={`gear-badge ${running && snap.shifting !== 'none' ? `shift-${snap.shifting}` : ''}`}>
             {!running ? 'P' : preset.kind === 'ev-jet' ? 'EV' : `M${snap.gear}`}
           </div>
-          <div className="speed-num">{Math.round(snap.speedKmh)}</div>
+          <div className="speed-num">{displaySpeed}</div>
           <div className="speed-unit">km/h</div>
           <div className="rpm-readout">
-            <span>{running ? Math.round(snap.rpm) : 0}</span>
+            <span>{Math.round(displayRpm)}</span>
             <small>{preset.kind === 'ev-jet' ? 'EV RPM' : 'RPM'}</small>
           </div>
         </div>
@@ -144,26 +181,30 @@ export const MClusterGauge: React.FC<Props> = ({
       {/* 底部实时遥测条 */}
       <div className="cluster-telemetry-bar">
         <div className="tele-cell">
-          <span className="tele-label">油门负载</span>
+          <span className="tele-label">{throttleLabel}</span>
           <div className="load-bar-track">
-            <div className="load-bar-fill" style={{ width: `${Math.round(snap.load * 100)}%` }} />
+            <div className="load-bar-fill" style={{ width: `${Math.round(displayLoad * 100)}%` }} />
           </div>
         </div>
         <div className="tele-cell center">
           <span className="tele-label">纵向 G 值</span>
           <span className="tele-value">
-            {gForce >= 0 ? '+' : ''}
-            {gForce.toFixed(2)} G
+            {displayG > 0 ? '+' : ''}
+            {displayG.toFixed(2)} G
           </span>
         </div>
         <div className="tele-cell right">
-          <span className="tele-label">0-100 计时</span>
+          <span className="tele-label">
+            {liveZeroTo100 !== null ? '0-100 计时中' : bestZeroTo100 !== null ? '0-100 最佳' : '0-100 计时'}
+          </span>
           <span className="tele-value">
             {liveZeroTo100 !== null
               ? `${liveZeroTo100.toFixed(2)}s`
               : bestZeroTo100 !== null
                 ? `${bestZeroTo100.toFixed(2)}s`
-                : '--'}
+                : running && zeroTo100Armed
+                  ? '待发车'
+                  : '--'}
           </span>
         </div>
       </div>
@@ -172,22 +213,14 @@ export const MClusterGauge: React.FC<Props> = ({
         {preset.kind === 'ev-jet' ? (
           <>
             <span>纯电单速直驱</span>
-            <span>{snap.overrun ? '动能回收滑行余韵' : '无换挡连续喷气推进'}</span>
+            <span>{stateHint}</span>
             <span>最高 {(preset.redlineRpm / 1000).toFixed(0)}k RPM</span>
           </>
         ) : (
           <>
-            <span>降挡 {snap.shiftRange[0]} RPM</span>
-            <span>
-              {snap.overrun
-                ? '收油滑行 · 回火待命'
-                : snap.shifting === 'up'
-                  ? '升挡断油'
-                  : snap.shifting === 'down'
-                    ? '降挡补油'
-                    : '×1000 r/min'}
-            </span>
-            <span>升挡 {snap.shiftRange[1]} RPM</span>
+            <span>动态降挡 {snap.shiftRange[0]}</span>
+            <span>{stateHint}</span>
+            <span>动态升挡 {snap.shiftRange[1]}</span>
           </>
         )}
       </div>
