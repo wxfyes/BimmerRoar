@@ -618,7 +618,7 @@ export const App: React.FC = () => {
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp = `${pad(nowDate.getMonth() + 1)}${pad(nowDate.getDate())}_${pad(nowDate.getHours())}${pad(nowDate.getMinutes())}`;
     const filename = `BimmerRoar_${preset.id}_${stamp}.csv`;
-    const header = `# BimmerRoar v1.6.6 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.6.7 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
 
     const iosBridge = getNativeIosBridge();
@@ -669,7 +669,7 @@ export const App: React.FC = () => {
     // 微信单条消息限长：复制模式自动抽稀为最近 45 秒 1Hz 精简摘要（约 1500 字永不截断）；全量请点「发微信 CSV」
     const recent = rows.slice(-225);
     const sampled = recent.filter((_, idx) => idx % 5 === 0 || idx === recent.length - 1);
-    const header = `# BimmerRoar v1.6.6 (45s摘要) | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | rows=${sampled.length}/${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.6.7 (45s摘要) | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | rows=${sampled.length}/${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + sampled.join('\n');
 
     // 1. 优先走 Android / iOS 原生系统剪贴板（100% 绕过 WebView 权限限制，必成功！）

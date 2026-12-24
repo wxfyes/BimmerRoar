@@ -1,6 +1,8 @@
 import type { AudioSettings, CarPreset, DriveMode, DriveState, GearboxSnapshot, TelemetrySample } from '../types/engine';
 
 const WHEEL_CIRCUMFERENCE_M = 2.14; // 宝马 i3 轮胎周长
+// 真宝马 ZF 8AT 巡航/滑行升入各档位最低允许车速（km/h）：杜绝 19 码升 3 档、26 码升 4 档、34 码升 5 档
+const CRUISE_MIN_SPEED_KMH = [0, 16, 28, 42, 56, 72, 90, 110];
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -256,7 +258,12 @@ export class VirtualGearbox {
       // 极低速滑停（<8 km/h）直接干脆归回 1 档，不拖高档
       this.gear = 0;
     } else if (this.shiftCooldown <= 0 && speedMs > 1.5) {
-      // 1) 舒适/节能模式松油滑行（非重刹）>0.42s 时自动顺滑进高巡航档卸转，还原真宝马 8AT 泄气滑行
+      // 1) 舒适/节能模式松油滑行（非重刹）>0.42s 时自动顺滑进高巡航档卸转（受真实车速档位护栏约束）
+      const nextGearIdx = this.gear + 1;
+      const minCruiseKmhForNext = CRUISE_MIN_SPEED_KMH[nextGearIdx] ?? 125;
+      const nextUpRpm =
+        this.gear < maxGear ? this.wheelRpmToEngineRpm(speedMs, nextGearIdx) : 0;
+
       const wantCoastUpshift =
         !isSmoothEv &&
         overrun &&
@@ -264,23 +271,23 @@ export class VirtualGearbox {
         this.coastTimer > 0.42 &&
         accel > -2.2 &&
         this.gear < maxGear &&
-        this.wheelRpmToEngineRpm(speedMs, this.gear + 1) >= p.idleRpm * 1.48;
+        speedKmh >= minCruiseKmhForNext &&
+        nextUpRpm >= p.idleRpm * 1.65;
 
-      // 2) 全速域智能定速巡航升档（覆盖 40/60/80/90/110/120 km/h）：
-      //    稳速 > 1.3s 自动无顿挫升入高巡航档，但下限严格保护 >= 1.9×怠速（~1400-1550转），不硬塞进超低转拖档
+      // 2) 全速域智能定速巡航升档（受真实宝马 ZF 8AT 车速档位护栏约束：20 码最多 2 档、35 码最多 3 档、45 码最多 4 档、110+ 进 8 档）：
+      //    稳速 > 1.3s 自动无顿挫升入合理巡航档，同时主动排气阀门全速域柔和关阀安静不直叫
       const cruiseTargetRpm =
         this.mode === 'eco'
           ? p.idleRpm * 2.1
           : this.mode === 'comfort'
             ? p.idleRpm * 2.25
             : p.idleRpm * 2.45;
-      const nextUpRpm =
-        this.gear < maxGear ? this.wheelRpmToEngineRpm(speedMs, this.gear + 1) : 0;
       const wantSteadyCruiseUpshift =
         !isSmoothEv &&
         this.mode !== 'track' &&
         this.steadyCruiseTimer > 1.3 &&
         this.gear < maxGear &&
+        speedKmh >= minCruiseKmhForNext &&
         rawGearRpm > cruiseTargetRpm &&
         nextUpRpm >= p.idleRpm * 1.9;
 
