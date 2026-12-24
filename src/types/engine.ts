@@ -4,6 +4,27 @@ export type TelemetrySourceType = 'demo' | 'gps' | 'obd';
 
 export type EngineKind = 'combustion' | 'ev-jet';
 
+/**
+ * 6 档车型声音性格分类（不同性格采用独立的音量曲线、巡航收阀、高转高频展开与换挡冲击策略）
+ */
+export type SoundClass =
+  | 'ev-oem' // 宝马 i3 原厂纯电
+  | 'oem-clean' // 德系原厂纯净民用性能车（克制、巡航安静、0放炮）
+  | 'turbo-perf' // 涡轮性能车（中低转厚重、换挡冲击明显、泄压突出）
+  | 'na-highrev' // 自吸高转超跑（低转收敛、4500+转非线性爆发、高频机械感强）
+  | 'muscle-sc' // 机械增压肌肉车（地狱猫：重低频+双螺杆猫叫+防过载）
+  | 'fx-special'; // 特殊音效/放炮（GTI放炮、宽体机起飞：巡航退隐、瞬时触发）
+
+export type DriveState =
+  | 'idle'
+  | 'launch'
+  | 'accelerate'
+  | 'cruise'
+  | 'coast'
+  | 'brake'
+  | 'corner'
+  | 'signal_lost';
+
 export interface PulseConfig {
   gains: number[];
   offsets: number[];
@@ -57,6 +78,7 @@ export interface CarPreset {
   badge: string;
   accent: string;
   kind: EngineKind;
+  soundClass: SoundClass;
   /** 对应 /samples/<samplePackId>/manifest.json 的真车多转速层实录采样包 */
   samplePackId?: string;
   isRecorded?: boolean;
@@ -91,6 +113,9 @@ export interface TelemetrySample {
   stale: boolean;
   source: TelemetrySourceType;
   gpsHz?: number;
+  yawRate?: number; // rad/s，原生陀螺仪水平转向角速度
+  isCornering?: boolean; // 是否处于明显转弯状态
+  signalLost?: boolean; // 隧道/地库 GPS 信号丢失
 }
 
 export interface GearboxSnapshot {
@@ -105,6 +130,7 @@ export interface GearboxSnapshot {
   popTrigger: number;
   bovTrigger: number;
   shiftRange: [number, number];
+  driveState?: DriveState;
 }
 
 export interface TelemetryProvider {

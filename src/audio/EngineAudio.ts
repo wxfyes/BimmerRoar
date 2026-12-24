@@ -1,5 +1,91 @@
-import type { AudioSettings, CarPreset, DriveMode } from '../types/engine';
+import type { AudioSettings, CarPreset, DriveMode, DriveState, SoundClass } from '../types/engine';
 import { SampleEngine } from './SampleEngine';
+
+interface SoundClassCurve {
+  baseVol: number;
+  rpmWeight: number;
+  rpmExp: number;
+  loadWeight: number;
+  cruiseAtten: number;
+  coastAtten: number;
+  highFreqScale: number;
+  subBassScale: number;
+  volScale: number;
+}
+
+const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
+  'ev-oem': {
+    baseVol: 0.34,
+    rpmWeight: 0.36,
+    rpmExp: 1.0,
+    loadWeight: 0.48,
+    cruiseAtten: 0.42,
+    coastAtten: 0.58,
+    highFreqScale: 0.95,
+    subBassScale: 0.95,
+    volScale: 1.0
+  },
+  'oem-clean': {
+    // 德系原厂纯净（M340i / RS3 / S4 / E53 / Panamera GTS / 高尔夫 R）：巡航克制安静、柔和打开
+    baseVol: 0.24,
+    rpmWeight: 0.32,
+    rpmExp: 1.12,
+    loadWeight: 0.5,
+    cruiseAtten: 0.52,
+    coastAtten: 0.72,
+    highFreqScale: 0.86,
+    subBassScale: 0.85,
+    volScale: 0.88
+  },
+  'turbo-perf': {
+    // 涡轮性能（M4 / M5 / AMG GT / 765LT / 911 Turbo S / GT-R）：中低转厚重 + 换挡冲击 + 泄压
+    baseVol: 0.32,
+    rpmWeight: 0.36,
+    rpmExp: 1.05,
+    loadWeight: 0.48,
+    cruiseAtten: 0.36,
+    coastAtten: 0.64,
+    highFreqScale: 1.05,
+    subBassScale: 1.05,
+    volScale: 1.04
+  },
+  'na-highrev': {
+    // 自吸高转超跑（SVJ / GT3 RS / STO / Temerario / 458）：低转收敛、4500~9000转非线性歌剧爆发
+    baseVol: 0.24,
+    rpmWeight: 0.54,
+    rpmExp: 1.48,
+    loadWeight: 0.38,
+    cruiseAtten: 0.38,
+    coastAtten: 0.66,
+    highFreqScale: 1.22,
+    subBassScale: 0.72,
+    volScale: 1.04
+  },
+  'muscle-sc': {
+    // 机械增压肌肉（地狱猫 Hellcat）：浑厚低频肌肉压迫感 + 强油门爆发 + 严控防过载
+    baseVol: 0.34,
+    rpmWeight: 0.34,
+    rpmExp: 1.0,
+    loadWeight: 0.52,
+    cruiseAtten: 0.34,
+    coastAtten: 0.64,
+    highFreqScale: 0.96,
+    subBassScale: 1.15,
+    volScale: 1.04
+  },
+  'fx-special': {
+    // 特殊音效/放炮（GTI 放炮 / 宽体机起飞）：巡航大幅退隐，深油门/高负载瞬时爆发
+    baseVol: 0.22,
+    rpmWeight: 0.38,
+    rpmExp: 1.2,
+    loadWeight: 0.56,
+    cruiseAtten: 0.68,
+    coastAtten: 0.78,
+    highFreqScale: 1.08,
+    subBassScale: 1.0,
+    volScale: 0.98
+  }
+};
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -1245,14 +1331,40 @@ export class EngineAudio {
     src.stop(now + 0.44);
   }
 
-  /** 实时更新所有音频节点参数（按 节能/舒适/运动/赛道 四个驾驶模式实时控制排气阀门与声场） */
+  /** ZF 8AT / M DCT / DSG 高负载升档紧致低沉换挡冲击声（Shift Thump，非炸街放炮） */
+  public triggerShiftThump(strength = 0.48): void {
+    if (!this.running || this.preset.soundClass === 'ev-oem') return;
+    if (this.usingNativeIos) {
+      this.postNative({ cmd: 'shiftThump', strength: Math.max(0.08, Math.min(0.75, strength)) });
+      return;
+    }
+    if (!this.ctx || !this.popBus) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(138, now);
+    osc.frequency.exponentialRampToValueAtTime(56, now + 0.065);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(Math.min(0.55, strength * 0.62), now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+    osc.connect(g);
+    g.connect(this.popBus);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  /** 实时更新所有音频节点参数（叠加 6 档车型声音性格 + 4 驾驶模式 + 驾驶状态机修正） */
   public update(
     rpmInput: number,
     loadInput: number,
     overrun: boolean,
     speedKmh: number,
     dt: number,
-    driveMode: DriveMode = 'sport'
+    driveMode: DriveMode = 'sport',
+    driveState: DriveState = 'cruise'
   ): { bovFired: boolean } {
     if ((!this.ctx && !this.usingNativeIos) || !this.running) return { bovFired: false };
 
@@ -1260,6 +1372,11 @@ export class EngineAudio {
     const p = this.preset;
     const s = p.sound;
     const cfg = this.settings;
+    const cls = SOUND_CLASS_PROFILES[p.soundClass] ?? SOUND_CLASS_PROFILES['turbo-perf'];
+    const isBraking = driveState === 'brake';
+    const isLaunch = driveState === 'launch';
+    const launchBoost = isLaunch ? 1.1 : 1.0;
+    const brakeAtten = isBraking ? 0.84 : 1.0;
 
     // 四个驾驶模式的真实听感标定（一按就能明显听出阀门开闭、低频厚度、高频亮度与回火区别）
     const modeSpec =
@@ -1380,7 +1497,8 @@ export class EngineAudio {
       const thrust = Math.max(speedNorm * 0.72, rpmNorm * 0.85);
       const toneScale = Math.pow(2, cfg.tone * 0.35);
 
-      const evCruiseAtten = (1 - this.cruiseCalm * 0.68) * (1 - this.coastCalm * 0.8);
+      // 宽体机起飞属于特效档：匀速巡航大幅退隐，深踩油门急加速时才涌出强劲推背感
+      const evCruiseAtten = (1 - this.cruiseCalm * 0.78) * (1 - this.coastCalm * 0.84) * brakeAtten;
 
       this.jetBreathPhase += dt * 0.55 * Math.PI * 2;
       const breath = 1 + Math.sin(this.jetBreathPhase) * 0.008;
@@ -1532,25 +1650,25 @@ export class EngineAudio {
       this.lastLoad = load;
 
       const toneScale = Math.pow(2, cfg.tone * 0.48);
-      const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.28);
-      const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.34);
+      // 融合 6 档车型性格曲线：原厂车巡航更克制，自吸超跑高转非线性高频爆发
+      const rpmCurve = Math.pow(rpmNorm, cls.rpmExp);
+      const highRevBright = p.soundClass === 'na-highrev' ? 0.88 + 0.42 * rpmCurve : 1.0;
+      const valveCutoffScale = modeSpec.cut * cls.highFreqScale * highRevBright * (1 - this.cruiseCalm * (cls.cruiseAtten * 0.72));
+      const valveLevelScale = modeSpec.vol * cls.volScale * launchBoost * brakeAtten * (1 - this.cruiseCalm * cls.cruiseAtten);
 
       // 真实座舱静止收阀 + 松油滑行瞬时收轻 + 有机排气管反拖“咕噜”呼吸脉动
       const idleLevelMul = 1 - this.idleCalm * 0.82;
       const idleCutMul = 1 - this.idleCalm * 0.72;
       const isI3Ev = p.id === 'bmw-i3-iconic';
-      // 纯电 i3 松电门保留 ~42% 温柔低沉的原厂动能回收滑行余韵（静止才 100% 静音）；
-      // 燃油超跑收油瞬时跌落至沉稳克制的真气缸反拖余音（降 65%）
-      const coastBaseLevel = isI3Ev ? 1 - this.coastCalm * 0.58 : 1 - this.coastCalm * 0.65;
+      const coastBaseLevel = 1 - this.coastCalm * cls.coastAtten;
       const coastLevelMul = Math.max(0.06, coastBaseLevel * (1 + flutterSignal) * (1 - liftOffWave * 0.18));
-      // 油车收油时节气门关闭：将高频迅速收暗至温暖低沉的 680~1250 Hz，只留真气缸脉冲颗粒，毫无飞机尖啸
-      const coastCutMul = Math.max(0.2, (1 - this.coastCalm * 0.72) * (1 + flutterSignal * 1.1 - liftOffWave * 0.22));
+      const coastCutMul = Math.max(0.2, (1 - this.coastCalm * (isBraking ? 0.78 : 0.7)) * (1 + flutterSignal * 1.1 - liftOffWave * 0.22));
 
       const baseSampleCutoff = Math.min(
         8800,
         Math.max(
-          2200,
-          (2600 + 5400 * (0.4 + 0.6 * load) * (0.45 + 0.55 * rpmNorm)) * toneScale * valveCutoffScale
+          2000,
+          (2400 + 5600 * (0.38 + 0.62 * load) * (0.38 + 0.62 * rpmCurve)) * toneScale * valveCutoffScale
         )
       );
       const sampleCutoff = Math.max(460, baseSampleCutoff * idleCutMul * coastCutMul);
@@ -1564,6 +1682,7 @@ export class EngineAudio {
         : 1;
       // 6 款超跑实录 WAV 平均响度为 -20dB（比 i3 的 -11dB 低 ~9dB），给予 +4.5dB (1.68x) 响度匹配让全库音量均衡
       const packLoudnessMakeup = isI3Ev ? 1.0 : 1.68;
+      const dynEnvelope = cls.baseVol + cls.rpmWeight * rpmCurve + cls.loadWeight * load;
       const sampleLevel = i3Silent
         ? 0
         : s.gain *
@@ -1571,13 +1690,11 @@ export class EngineAudio {
           packLoudnessMakeup *
           valveLevelScale *
           coastLevelMul *
-          (isI3Ev
-            ? i3MotionEnv * (0.34 + 0.36 * rpmNorm + 0.48 * load)
-            : idleLevelMul * (0.4 + 0.28 * rpmNorm + 0.38 * load)) *
+          (isI3Ev ? i3MotionEnv * dynEnvelope : idleLevelMul * dynEnvelope) *
           (0.75 + 0.28 * cfg.intensity);
-      // 默认 subBass=0.2 时低频平直紧致不轰头；收油反拖时叠加轻微有机排气管腔体滚筒起伏
+      // 默认 subBass=0.2 时低频平直紧致不轰头；自吸超跑略降冗余低频让高转歌剧更清澈
       const overrunBodyPulse = isI3Ev ? 0 : Math.max(0, flutterSignal) * 5.2;
-      const lowShelfDb = (cfg.subBass - 0.25) * 4.0 * Math.min(1.0, modeSpec.sub) + overrunBodyPulse;
+      const lowShelfDb = (cfg.subBass - 0.25) * 4.0 * Math.min(1.0, modeSpec.sub * cls.subBassScale) + overrunBodyPulse;
 
       // 收油时极轻微的排气气柱音高微呼吸（±0.8%），彻底消灭定频拉平采样的死板电子感
       const sampleRpm = isI3Ev ? rpm : rpm * (1 + flutterSignal * 0.025);
@@ -1698,20 +1815,22 @@ export class EngineAudio {
     // 收油时同步压低混响湿声，让反拖颗粒感紧致干脆不糊成机舱嗡嗡声
     this.wetGain?.gain.setTargetAtTime(s.exhaustIR.wet * (1 - this.coastCalm * 0.62), now, 0.04);
 
-    // 3. 给油/收油低通截止（叠加驾驶模式阀门 + 巡航收阀 + 原地静止收阀 + 松油有机反拖呼吸）
+    // 3. 给油/收油低通截止（叠加 6 档车型声音性格 + 驾驶模式阀门 + 巡航收阀 + 刹车衰减 + 松油反拖呼吸）
+    const rpmCurve = Math.pow(rpmNorm, cls.rpmExp);
+    const highRevBright = p.soundClass === 'na-highrev' ? 0.85 + 0.45 * rpmCurve : 1.0;
     const idleLevelMul = 1 - this.idleCalm * 0.84;
     const idleCutMul = 1 - this.idleCalm * 0.65;
-    const coastLevelMul = Math.max(0.12, (1 - this.coastCalm * 0.68) * (1 + flutterSignal) * (1 - liftOffWave * 0.16));
-    const coastCutMul = Math.max(0.3, (1 - this.coastCalm * 0.52) * (1 + flutterSignal * 1.15 - liftOffWave * 0.2));
-    const valveCutoffScale = modeSpec.cut * (1 - this.cruiseCalm * 0.4) * idleCutMul * coastCutMul;
-    const valveLevelScale = modeSpec.vol * (1 - this.cruiseCalm * 0.38) * idleLevelMul * coastLevelMul;
+    const coastLevelMul = Math.max(0.11, (1 - this.coastCalm * cls.coastAtten) * (1 + flutterSignal) * (1 - liftOffWave * 0.16));
+    const coastCutMul = Math.max(0.26, (1 - this.coastCalm * (isBraking ? 0.62 : 0.52)) * (1 + flutterSignal * 1.15 - liftOffWave * 0.2));
+    const valveCutoffScale = modeSpec.cut * cls.highFreqScale * highRevBright * (1 - this.cruiseCalm * (cls.cruiseAtten * 0.85)) * idleCutMul * coastCutMul;
+    const valveLevelScale = modeSpec.vol * cls.volScale * launchBoost * brakeAtten * (1 - this.cruiseCalm * cls.cruiseAtten) * idleLevelMul * coastLevelMul;
     const toneScale = Math.pow(2, cfg.tone * 0.55);
     const [cutMin, cutMax] = s.cutoff;
     const onCutoff = Math.min(
       11500,
       Math.max(
         160,
-        (cutMin + (cutMax - cutMin) * Math.pow(rpmNorm, 0.92) * (0.42 + 0.68 * load)) *
+        (cutMin + (cutMax - cutMin) * Math.pow(rpmNorm, cls.rpmExp * 0.9) * (0.4 + 0.68 * load)) *
           toneScale *
           valveCutoffScale *
           (1 + attackBoost)
@@ -1740,20 +1859,23 @@ export class EngineAudio {
     this.subOsc2?.frequency.setTargetAtTime(subFreq * 0.5 < 42 ? subFreq * 1.5 : subFreq * 0.5, now, 0.02);
     const subWeight =
       (s.subBassWeight ?? 1.0) *
+      cls.subBassScale *
       cfg.subBass *
       modeSpec.sub *
-      (1 - this.cruiseCalm * 0.4) *
+      (1 - this.cruiseCalm * cls.cruiseAtten) *
       (1 - this.idleCalm * 0.88) *
       (1 - this.coastCalm * 0.82);
-    const subAmount =
-      subWeight * 0.35 * (0.14 + 0.36 * load + 0.14 * (1 - rpmNorm * 0.4) + attackBoost * 0.3) * (overrun ? 0.55 : 1.0);
+    const subAmount = Math.min(
+      0.46, // 地狱猫等肌肉车低频防过载护栏，避免车机座椅低音炮轰头失真
+      subWeight * 0.35 * (0.14 + 0.36 * load + 0.14 * (1 - rpmNorm * 0.4) + attackBoost * 0.3) * (overrun ? 0.55 : 1.0)
+    );
     this.subGain?.gain.setTargetAtTime(subAmount, now, 0.028);
 
-    // 5. 引擎主动态音量
+    // 5. 引擎主动态音量（三层分档映射：基础音量 + 非线性转速曲线 + 虚拟油门增益）
     const levelVal =
       s.gain *
       valveLevelScale *
-      (0.35 + 0.38 * rpmNorm + 0.4 * load) *
+      (cls.baseVol + cls.rpmWeight * rpmCurve + cls.loadWeight * load) *
       (0.75 + 0.35 * cfg.intensity) *
       (1 + attackBoost * 0.55);
     this.engineLevel?.gain.setTargetAtTime(levelVal, now, 0.025);

@@ -8,9 +8,15 @@ interface NativeLocationPayload {
   timestamp: number; // ms
 }
 
+interface NativeMotionPayload {
+  horiz: number; // m/s², 经硬件重力垂直投影剥离颠簸后的水平线性加速度
+  yaw: number; // rad/s, 绕重力垂直轴的真实转弯角速度
+}
+
 declare global {
   interface Window {
     __onNativeLocation?: (payload: NativeLocationPayload) => void;
+    __onNativeMotion?: (payload: NativeMotionPayload) => void;
     __bimmerNativeTick?: (dt: number) => void;
   }
 }
@@ -27,8 +33,8 @@ function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number)
 }
 
 /**
- * GPS 50Hz 外推平滑 + 手机加速度传感器融合 + iOS 原生后台 CoreLocation 桥接
- * 在 iPhone 锁屏/后台状态下由原生 CoreLocation 持续推送车速，彻底消除锁屏卡死单一声音问题。
+ * GPS 50Hz 外推平滑 + 异常跳点物理限幅 + 隧道风阻平滑衰减
+ * + iOS 原生 CoreMotion 锁屏不断流惯导融合 + 陀螺仪转弯抑制
  */
 export class GpsMotionTelemetry implements TelemetryProvider {
   public readonly type = 'gps' as const;
@@ -37,11 +43,13 @@ export class GpsMotionTelemetry implements TelemetryProvider {
   private motionEnabled = true;
   private motionBound = false;
   private usingNativeGps = false;
+  private usingNativeMotion = false;
 
   private lastSpeed = 0;
   private smoothSpeed = 0;
   private accel = 0;
   private imuAccelBoost = 0;
+  private yawRate = 0;
 
   private lastFixTimePerf = 0;
   private lastFixGpsTime = 0;
@@ -61,16 +69,22 @@ export class GpsMotionTelemetry implements TelemetryProvider {
   }
 
   private readonly handleMotion = (event: DeviceMotionEvent): void => {
-    if (!this.motionEnabled) return;
+    // 若 iOS 原生 CoreMotion 正在推流（支持锁屏不断流 + 硬件重力剥离），优先用原生
+    if (!this.motionEnabled || this.usingNativeMotion) return;
     const acc = event.acceleration;
     if (!acc) return;
     const ax = acc.x ?? 0;
     const ay = acc.y ?? 0;
     const horizMag = Math.sqrt(ax * ax + ay * ay);
-    // 降低死区到 0.30 m/s² 并提高响应速度，踩电门瞬间 50ms 内提前拉升声浪
     const clean = horizMag > 0.3 ? Math.min(6.8, horizMag - 0.3) : 0;
-    const alpha = clean > this.imuAccelBoost ? 0.42 : 0.16;
+    const alpha = clean > this.imuAccelBoost ? 0.4 : 0.16;
     this.imuAccelBoost = this.imuAccelBoost * (1 - alpha) + clean * alpha;
+
+    const rot = event.rotationRate;
+    if (rot) {
+      const zRad = Math.abs(((rot.alpha ?? 0) * Math.PI) / 180);
+      this.yawRate = this.yawRate * 0.7 + zRad * 0.3;
+    }
   };
 
   public async requestMotionPermissionIfNeeded(): Promise<boolean> {
@@ -94,6 +108,9 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     this.lastLat = null;
     this.lastLon = null;
     this.usingNativeGps = false;
+    this.usingNativeMotion = false;
+    this.imuAccelBoost = 0;
+    this.yawRate = 0;
 
     // 挂载 iOS 原生 CoreLocation 后台回调桥接（支持锁屏不中断）
     window.__onNativeLocation = (payload: NativeLocationPayload) => {
@@ -107,6 +124,24 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       );
     };
 
+    // 挂载 iOS 原生 CoreMotion 50Hz 重力投影去颠簸 + 陀螺仪转向桥接（锁屏照样生效！）
+    window.__onNativeMotion = (payload: NativeMotionPayload) => {
+      this.usingNativeMotion = true;
+      if (!this.motionEnabled) {
+        this.imuAccelBoost = 0;
+        return;
+      }
+      const rawHoriz = Math.max(0, Number(payload.horiz) || 0);
+      const rawYaw = Math.max(0, Number(payload.yaw) || 0);
+      this.yawRate = this.yawRate * 0.65 + rawYaw * 0.35;
+
+      // 扣除 0.32 m/s² 路面微抖死区；若正在明显转弯，压低侧向离心力干扰
+      const cornerSuppress = this.yawRate > 0.25 ? Math.max(0.12, 1 - (this.yawRate - 0.25) * 1.4) : 1.0;
+      const clean = rawHoriz > 0.32 ? Math.min(7.2, (rawHoriz - 0.32) * cornerSuppress) : 0;
+      const alpha = clean > this.imuAccelBoost ? 0.42 : 0.18;
+      this.imuAccelBoost = this.imuAccelBoost * (1 - alpha) + clean * alpha;
+    };
+
     if (this.motionEnabled) {
       const granted = await this.requestMotionPermissionIfNeeded();
       if (granted && !this.motionBound) {
@@ -118,7 +153,6 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     if ('geolocation' in navigator) {
       this.watchId = navigator.geolocation.watchPosition(
         (pos) => {
-          // 如果 iOS 原生 CoreLocation 正在推流，忽略重复的浏览器定位回调
           if (this.usingNativeGps) return;
           const { latitude, longitude, speed, accuracy } = pos.coords;
           const validSpeed = typeof speed === 'number' && Number.isFinite(speed) && speed >= 0 ? speed : null;
@@ -156,7 +190,11 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       this.motionBound = false;
     }
     window.__onNativeLocation = undefined;
+    window.__onNativeMotion = undefined;
     this.usingNativeGps = false;
+    this.usingNativeMotion = false;
+    this.imuAccelBoost = 0;
+    this.yawRate = 0;
     this.status = 'GPS 已停止';
   }
 
@@ -189,6 +227,22 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     }
     if (measuredSpeed === null) measuredSpeed = 0;
 
+    // 极差定位精度（如高架下/地库口 >45m 漂移）防野点保护
+    if (accuracy > 45 && this.lastFixTimePerf > 0 && Math.abs(measuredSpeed - this.lastSpeed) > 6) {
+      measuredSpeed = this.lastSpeed * 0.8 + measuredSpeed * 0.2;
+    }
+
+    // 物理加速度变化率限幅（宝马 i3 最大加速 ~7.8 m/s²，最大急刹 ~-10.5 m/s²），彻底过滤 GPS 单帧野点跳变
+    if (dt >= 0.12 && dt < 4.0 && this.lastFixTimePerf > 0) {
+      const maxJumpUp = Math.max(2.8, 7.8 * dt + 1.5);
+      const maxJumpDown = Math.max(3.5, 10.5 * dt + 2.0);
+      if (measuredSpeed > this.lastSpeed + maxJumpUp) {
+        measuredSpeed = this.lastSpeed + maxJumpUp;
+      } else if (measuredSpeed < this.lastSpeed - maxJumpDown) {
+        measuredSpeed = Math.max(0, this.lastSpeed - maxJumpDown);
+      }
+    }
+
     if (this.moving) {
       if (measuredSpeed < 0.48) {
         measuredSpeed = 0;
@@ -201,9 +255,8 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     }
     measuredSpeed = Math.min(90, measuredSpeed);
 
-    if (dt >= 0.25 && this.lastFixTimePerf > 0) {
-      const rawAccel = Math.max(-9, Math.min(9, (measuredSpeed - this.lastSpeed) / dt));
-      // 刹车减速时提高最新观测权重，让松电门/刹车降档与真车几乎同步
+    if (dt >= 0.22 && this.lastFixTimePerf > 0) {
+      const rawAccel = Math.max(-9.5, Math.min(8.0, (measuredSpeed - this.lastSpeed) / dt));
       const wNew = rawAccel < -0.5 ? 0.78 : 0.65;
       this.accel = this.accel * (1 - wNew) + rawAccel * wNew;
       this.gpsHz = this.gpsHz === 0 ? 1 / dt : this.gpsHz * 0.7 + (1 / dt) * 0.3;
@@ -217,7 +270,14 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     this.lastAccuracy = accuracy;
 
     const tag = this.usingNativeGps ? '原生后台 GPS' : 'GPS 已锁定';
-    this.status = `${tag} · ±${Math.round(accuracy)}m${this.motionBound && this.motionEnabled ? ' · 惯导' : ''}`;
+    const imuTag = this.motionEnabled
+      ? this.usingNativeMotion
+        ? ' · 原生陀螺仪惯导'
+        : this.motionBound
+          ? ' · 惯导'
+          : ''
+      : '';
+    this.status = `${tag} · ±${Math.round(accuracy)}m${imuTag}`;
   }
 
   public sample(dt: number): TelemetrySample {
@@ -225,35 +285,47 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     const elapsed = this.lastFixTimePerf > 0 ? (nowPerf - this.lastFixTimePerf) / 1000 : 999;
 
     let stale = false;
+    let signalLost = false;
     let effectiveAccel = this.accel;
 
-    if (elapsed > 45) {
-      this.lastSpeed = 0;
-      effectiveAccel = 0;
+    if (elapsed > 3.5 && this.lastFixTimePerf > 0) {
+      // 隧道 / 地下车库 GPS 信号丢失：平滑按风阻自然滑行衰减，绝不卡死在 60 码干嚎 45 秒！
       stale = true;
-    } else if (elapsed > 4) {
-      effectiveAccel = 0;
-      stale = true;
-    }
-
-    // 手机 60Hz 加速度计双向瞬态补偿：
-    // 关键保护：车速静止为 0 码（lastSpeed < 0.45 m/s）时，屏蔽手抖/支架轻微震动，
-    // 只有明显真起步加速度 (>1.4 m/s²) 或车已动起来后才启用惯导补偿，杜绝 0 码原地误发声！
-    if (this.motionEnabled && this.motionBound && this.imuAccelBoost > 0.18) {
-      const isVehicleMoving = this.lastSpeed >= 0.45;
-      if (effectiveAccel >= -0.25 && (isVehicleMoving || this.imuAccelBoost > 1.45)) {
-        effectiveAccel = Math.min(8.0, Math.max(effectiveAccel, 0) + this.imuAccelBoost * 0.72);
-      } else if (this.lastSpeed > 2.5 && this.imuAccelBoost > 0.35) {
-        effectiveAccel = Math.max(-8.5, effectiveAccel - this.imuAccelBoost * 0.55);
+      signalLost = true;
+      effectiveAccel = -0.35;
+      this.lastSpeed *= Math.exp(-dt / 8.5);
+      if (this.lastSpeed < 0.6) {
+        this.lastSpeed = 0;
+        this.moving = false;
+      }
+      this.accel *= Math.exp(-dt / 1.2);
+      if (elapsed > 6.0) {
+        this.status = '隧道/地库弱信号 · 平滑滑行保持';
       }
     }
 
+    const isCornering = this.yawRate > 0.28 && this.lastSpeed > 2.5;
+    const hasMotion = this.motionEnabled && (this.usingNativeMotion || this.motionBound);
+
+    // 50Hz 惯导双向瞬态补偿（已叠加陀螺仪转弯抑制 + 0 码防手抖护栏）
+    if (!signalLost && hasMotion && this.imuAccelBoost > 0.16) {
+      const isVehicleMoving = this.lastSpeed >= 0.45;
+      const cornerFactor = isCornering ? 0.2 : 1.0;
+      if (effectiveAccel >= -0.25 && (isVehicleMoving || this.imuAccelBoost > 1.35)) {
+        effectiveAccel = Math.min(8.0, Math.max(effectiveAccel, 0) + this.imuAccelBoost * 0.72 * cornerFactor);
+      } else if (this.lastSpeed > 2.5 && this.imuAccelBoost > 0.35) {
+        effectiveAccel = Math.max(-9.0, effectiveAccel - this.imuAccelBoost * 0.55 * cornerFactor);
+      }
+    }
+
+    // 精控预测时间 0.35s（兼顾 50ms 瞬时起步与不过度超前）
+    const predWindow = Math.min(elapsed, signalLost ? 0 : 0.35);
     const predSpeed =
-      this.lastSpeed < 0.45 && this.imuAccelBoost <= 1.45
+      this.lastSpeed < 0.45 && this.imuAccelBoost <= 1.35
         ? 0
-        : Math.max(0, this.lastSpeed + effectiveAccel * Math.min(elapsed, 0.95));
-    // 减速平滑时间收紧到 0.065s，彻底消除减速降档拖沓迟滞
-    const speedTau = predSpeed > this.smoothSpeed ? 0.075 : 0.065;
+        : Math.max(0, this.lastSpeed + effectiveAccel * predWindow);
+
+    const speedTau = signalLost ? 0.22 : predSpeed > this.smoothSpeed ? 0.072 : 0.062;
     this.smoothSpeed += (predSpeed - this.smoothSpeed) * (1 - Math.exp(-dt / speedTau));
 
     return {
@@ -262,7 +334,10 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       accuracyMeters: this.lastAccuracy,
       stale,
       source: 'gps',
-      gpsHz: this.gpsHz
+      gpsHz: this.gpsHz,
+      yawRate: this.yawRate,
+      isCornering,
+      signalLost
     };
   }
 

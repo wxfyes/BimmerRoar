@@ -697,6 +697,30 @@ final class NativeRoarEngine {
         enqueueOneShot(samples: buf, rate: 1.0, gain: 0.72)
     }
 
+    /// ZF 8AT / M DCT / DSG 高负载升档紧致低沉换挡冲击声（Shift Thump，非炸街放炮）
+    func playShiftThump(strength: Float) {
+        let sr = activeSampleRate
+        let dur = 0.085
+        let count = Int(sr * dur)
+        var buf = [Float](repeating: 0, count: count)
+        var phase = 0.0
+        var lp: Float = 0
+        var rng: UInt32 = UInt32.random(in: 1...UInt32.max)
+        for i in 0..<count {
+            let t = Double(i) / sr
+            // 138Hz -> 58Hz 快速下潜低频排气压力闷击 + 极短气浪噗声
+            let freq = 58.0 + 80.0 * exp(-t / 0.018)
+            phase += (2.0 * Double.pi * freq) / sr
+            let thumpEnv = min(1.0, t / 0.004) * exp(-t / 0.024)
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
+            let air = (Float(rng & 0xFFFF) / 32768.0 - 1.0) * Float(exp(-t / 0.014)) * 0.45
+            let raw = Float(sin(phase) * thumpEnv * 0.85) + air
+            lp += 0.14 * (raw - lp)
+            buf[i] = tanh(lp * 1.35) * 0.85
+        }
+        enqueueOneShot(samples: buf, rate: 1.0, gain: max(0.08, min(0.75, strength)))
+    }
+
     private func enqueueOneShot(samples: [Float], rate: Double, gain: Float) {
         guard !samples.isEmpty else { return }
         stateLock.lock()

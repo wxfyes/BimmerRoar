@@ -403,9 +403,17 @@ export const App: React.FC = () => {
       const now = performance.now();
 
       const sample = activeProviderRef.current.sample(dt);
-      const nextSnap = gearboxRef.current.step(sample, settingsRef.current, dt, (strength) => {
-        audioRef.current?.triggerPop(strength);
-      });
+      const nextSnap = gearboxRef.current.step(
+        sample,
+        settingsRef.current,
+        dt,
+        (strength) => {
+          audioRef.current?.triggerPop(strength);
+        },
+        (strength) => {
+          audioRef.current?.triggerShiftThump(strength);
+        }
+      );
 
       const { bovFired } = audioRef.current.update(
         nextSnap.rpm,
@@ -413,7 +421,8 @@ export const App: React.FC = () => {
         nextSnap.overrun,
         nextSnap.speedKmh,
         dt,
-        driveModeRef.current
+        driveModeRef.current,
+        nextSnap.driveState
       );
       if (bovFired) {
         gearboxRef.current.notifyBov();

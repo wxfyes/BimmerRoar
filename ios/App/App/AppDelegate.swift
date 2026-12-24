@@ -1,6 +1,7 @@
 import UIKit
 import AVFoundation
 import CoreLocation
+import CoreMotion
 import WebKit
 import Capacitor
 
@@ -20,6 +21,17 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
 
     var window: UIWindow?
     private let locationManager = CLLocationManager()
+    private let motionManager = CMMotionManager()
+    private let motionQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.bimmer.roar.motion"
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .userInteractive
+        return q
+    }()
+    private var lastMotionPushTime: TimeInterval = 0
+    private var smoothHorizAccel: Double = 0
+    private var smoothYawRate: Double = 0
     private var bgTickTimer: DispatchSourceTimer?
     private var isInBackground = false
     private var isBgTickInFlight = false
@@ -424,6 +436,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         case "evChime":
             NativeRoarEngine.shared.playEvBootChime()
 
+        case "shiftThump":
+            let strength = Float(asDouble(body["strength"], 0.45))
+            NativeRoarEngine.shared.playShiftThump(strength: strength)
+
         default:
             break
         }
@@ -434,6 +450,47 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         evalInWebView("window.__onNativeSampleStatus && window.__onNativeSampleStatus(\(json));")
+    }
+
+    // MARK: - 原生 CoreMotion 50Hz 惯导与陀螺仪（锁屏不断流 + 重力垂直投影去颠簸 + 精准转向角速度）
+    private func configureNativeMotion() {
+        guard motionManager.isDeviceMotionAvailable else { return }
+        if motionManager.isDeviceMotionActive { return }
+        motionManager.deviceMotionUpdateInterval = 0.02
+        motionManager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: motionQueue) { [weak self] motion, _ in
+            guard let self = self, let m = motion else { return }
+            let ua = m.userAcceleration
+            let g = m.gravity
+            let rr = m.rotationRate
+
+            // 沿重力方向投影剥离上下颠簸（过减速带/坑洼），无论手机横放/竖放/斜插支架都精准提取车辆水平加速度
+            let vert = ua.x * g.x + ua.y * g.y + ua.z * g.z
+            let hx = ua.x - vert * g.x
+            let hy = ua.y - vert * g.y
+            let hz = ua.z - vert * g.z
+            let horizMs2 = sqrt(hx * hx + hy * hy + hz * hz) * 9.80665
+
+            // 绕重力垂直轴旋转角速度 = 车辆真实水平转弯 Yaw Rate (rad/s)
+            let yawRate = abs(rr.x * g.x + rr.y * g.y + rr.z * g.z)
+
+            // 50Hz 低通去抖（起跳灵敏、回落顺滑）
+            let alphaA = horizMs2 > self.smoothHorizAccel ? 0.35 : 0.16
+            self.smoothHorizAccel += (horizMs2 - self.smoothHorizAccel) * alphaA
+            let alphaY = yawRate > self.smoothYawRate ? 0.40 : 0.20
+            self.smoothYawRate += (yawRate - self.smoothYawRate) * alphaY
+
+            // 20Hz 节流推给 WebView，极低开销且锁屏不断流
+            let now = Date().timeIntervalSince1970
+            if now - self.lastMotionPushTime >= 0.05 {
+                self.lastMotionPushTime = now
+                let js = String(
+                    format: "window.__onNativeMotion && window.__onNativeMotion({horiz:%.3f,yaw:%.3f});",
+                    min(12.0, self.smoothHorizAccel),
+                    min(6.0, self.smoothYawRate)
+                )
+                self.evalInWebView(js)
+            }
+        }
     }
 
     // MARK: - 后台定位与锁屏 20Hz 引擎驱动
@@ -516,6 +573,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         configureCarPlayAudioSession()
         registerAudioObservers()
         configureNativeLocation()
+        configureNativeMotion()
         UIApplication.shared.isIdleTimerDisabled = true
         scheduleBridgeAttachmentRetries()
         return true
@@ -558,6 +616,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         NotificationCenter.default.removeObserver(self)
         stopBackgroundTicker()
         NativeRoarEngine.shared.stop()
+        motionManager.stopDeviceMotionUpdates()
         locationManager.stopUpdatingLocation()
     }
 

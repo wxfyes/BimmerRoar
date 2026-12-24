@@ -1,4 +1,4 @@
-import type { AudioSettings, CarPreset, DriveMode, GearboxSnapshot, TelemetrySample } from '../types/engine';
+import type { AudioSettings, CarPreset, DriveMode, DriveState, GearboxSnapshot, TelemetrySample } from '../types/engine';
 
 const WHEEL_CIRCUMFERENCE_M = 2.14; // 宝马 i3 轮胎周长
 
@@ -27,6 +27,9 @@ export class VirtualGearbox {
   private driveArmedTimer = 0;
   private coastTimer = 0;
   private liftOffArmed = false;
+  private throttleHoldVal = 0;
+  private throttleHoldTimer = 0;
+  private driveState: DriveState = 'idle';
 
   private pendingPops: { delay: number; strength: number }[] = [];
   private popCounter = 0;
@@ -63,6 +66,9 @@ export class VirtualGearbox {
     this.driveArmedTimer = 0;
     this.coastTimer = 0;
     this.liftOffArmed = false;
+    this.throttleHoldVal = 0;
+    this.throttleHoldTimer = 0;
+    this.driveState = 'idle';
   }
 
   public notifyBov(): void {
@@ -126,32 +132,72 @@ export class VirtualGearbox {
     telemetry: TelemetrySample,
     settings: AudioSettings,
     dt: number,
-    onPop: (strength: number) => void
+    onPop: (strength: number) => void,
+    onShiftThump?: (strength: number) => void
   ): GearboxSnapshot {
     const p = this.preset;
     const speedMs = Math.max(0, telemetry.speedMs * (1 + settings.speedCalib));
     const accel = telemetry.accelMs2;
     const speedKmh = speedMs * 3.6;
+    const isCornering = Boolean(telemetry.isCornering);
+    const signalLost = Boolean(telemetry.signalLost);
 
-    // 1. 计算目标负载与收油状态
+    // 1. 计算目标虚拟油门、短时峰值保持（Throttle Hold）与收油/刹车判别
     let targetLoad = 0.04;
     let overrun = false;
 
     if (telemetry.throttleOverride !== undefined) {
       targetLoad = clamp(telemetry.throttleOverride, 0, 1);
       overrun = targetLoad < 0.06 && speedMs > 1.8 && this.rpm > p.idleRpm * 1.22;
+    } else if (signalLost) {
+      targetLoad = 0.05;
+      overrun = speedMs > 3.0;
     } else if (speedMs < 0.7 && accel < 0.45) {
-      // 停车等红灯抗 GPS 微小漂移，锁定极低怠速负载，防止原地误发声
       targetLoad = 0.03;
     } else if (accel > -0.18) {
-      targetLoad = clamp(0.16 + 0.24 * accel * (0.58 + 0.85 * settings.intensity), 0.08, 1);
+      // 转弯中轻微收敛虚拟油门灵敏度，避免把侧向摆动误当急加速
+      const cornerMul = isCornering ? 0.72 : 1.0;
+      targetLoad = clamp((0.15 + 0.25 * accel * (0.58 + 0.85 * settings.intensity)) * cornerMul, 0.07, 1);
     } else if (speedMs > 1.8) {
       targetLoad = 0;
       overrun = true;
     }
 
-    const loadTau = targetLoad > this.load ? 0.04 : 0.095;
+    // 虚拟油门短时峰值保持：急加速结束瞬间保持 0.35s 避免 GPS 帧间微抖动导致声浪发虚；松油/刹车立即打断
+    if (overrun || accel < -0.25 || signalLost) {
+      this.throttleHoldTimer = 0;
+      this.throttleHoldVal = 0;
+    } else if (targetLoad >= 0.62) {
+      this.throttleHoldVal = Math.max(this.throttleHoldVal, targetLoad);
+      this.throttleHoldTimer = 0.35;
+    } else if (this.throttleHoldTimer > 0) {
+      this.throttleHoldTimer = Math.max(0, this.throttleHoldTimer - dt);
+      const held = this.throttleHoldVal * (0.72 + 0.28 * (this.throttleHoldTimer / 0.35));
+      targetLoad = Math.max(targetLoad, held);
+    }
+
+    const loadTau = targetLoad > this.load ? 0.038 : overrun ? 0.065 : 0.095;
     this.load += (targetLoad - this.load) * (1 - Math.exp(-dt / loadTau));
+
+    // 显式驾驶状态机分类
+    const isHeavyBrake = overrun && accel < -2.1 && speedKmh > 10;
+    if (signalLost) {
+      this.driveState = 'signal_lost';
+    } else if (speedKmh < 2.2 && this.load < 0.16) {
+      this.driveState = 'idle';
+    } else if (isHeavyBrake) {
+      this.driveState = 'brake';
+    } else if (overrun) {
+      this.driveState = 'coast';
+    } else if (isCornering) {
+      this.driveState = 'corner';
+    } else if (speedKmh < 28 && this.load > 0.32) {
+      this.driveState = 'launch';
+    } else if (this.load > 0.34 || accel > 0.75) {
+      this.driveState = 'accelerate';
+    } else {
+      this.driveState = 'cruise';
+    }
 
     // 纯电科幻起飞 / 汉斯·季默模式（无换挡直驱电机万转连续拉升）
     if (p.kind === 'ev-jet') {
@@ -176,7 +222,8 @@ export class VirtualGearbox {
         revLimiter: false,
         popTrigger: this.popCounter,
         bovTrigger: this.bovCounter,
-        shiftRange: [p.idleRpm, p.redlineRpm]
+        shiftRange: [p.idleRpm, p.redlineRpm],
+        driveState: this.driveState
       };
     }
 
@@ -229,15 +276,35 @@ export class VirtualGearbox {
         // 燃油车升档干脆短断油，听出清晰的换挡节奏；纯电 i3 保持零断油丝滑阶梯
         this.cutTimer = isSmoothEv ? 0 : Math.max(0.07, p.shiftTime);
         this.shiftCooldown = 0.38;
+
+        // 按声音性格分档触发真实升档机械冲击声（Shift Thump，非炸街放炮）：
+        // - 涡轮性能 / 美式肌肉 / GTI 运动/赛道深油门升档触发紧致“咚-噗！”
+        // - 自吸高转超跑高转升档轻脆冲击；原厂纯净车极度克制；纯电 i3 绝对 0 冲击
+        if (!isSmoothEv && onShiftThump && this.load > 0.52 && (this.mode === 'sport' || this.mode === 'track')) {
+          const modeMul = this.mode === 'track' ? 1.15 : 0.92;
+          const classThump =
+            p.soundClass === 'turbo-perf' || p.soundClass === 'muscle-sc'
+              ? 0.56
+              : p.soundClass === 'fx-special'
+                ? 0.62
+                : p.soundClass === 'na-highrev'
+                  ? 0.4
+                  : this.mode === 'track'
+                    ? 0.2
+                    : 0;
+          if (classThump > 0) {
+            onShiftThump(clamp(classThump * (0.65 + 0.35 * this.load) * modeMul, 0.12, 0.72));
+          }
+        }
+
         if (!isSmoothEv && this.mode !== 'eco' && this.load > 0.45 && p.sound.pops > 0.25) {
           const popMul = this.mode === 'comfort' ? 0.5 : this.mode === 'track' ? 1.05 : 0.85;
           this.schedulePopBurst(1, (0.72 + this.load * 0.25) * popMul);
         }
       } else if (this.gear > 0) {
         const nextLowRpm = this.wheelRpmToEngineRpm(speedMs, this.gear - 1);
-        // 贴合真车的减速/刹车降档门槛：刹车越猛越早干脆连降
-        const brakeBias = overrun && accel < -1.8 ? 0.05 : 0;
-        // 舒适/节能模式自由滑行（非踩刹车）时，防止刚进高档就被滑行降档线顶回来，维持真车低转安静滑行
+        // 贴合真车的减速/刹车降档门槛：明显重刹时更积极连续降档
+        const brakeBias = isHeavyBrake ? 0.08 : overrun && accel < -1.4 ? 0.04 : 0;
         const isFreeCoastComfort =
           (this.mode === 'comfort' || this.mode === 'eco') && overrun && accel > -1.8;
         const coastDownLimit =
@@ -255,10 +322,10 @@ export class VirtualGearbox {
         if (shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
           this.gear--;
           this.shifting = isSmoothEv ? 'none' : 'down';
-          // 干脆利落的降档自动补油（Rev-Match Blip）
-          this.blipTimer = isSmoothEv || this.mode === 'eco' ? 0 : 0.145;
+          // 干脆利落的降档自动补油（Rev-Match Blip）；刹车态连降冷却缩短至 0.24s
+          this.blipTimer = isSmoothEv || this.mode === 'eco' ? 0 : isHeavyBrake ? 0.155 : 0.14;
           this.holdUpTimer = 1.1;
-          this.shiftCooldown = 0.3;
+          this.shiftCooldown = isHeavyBrake ? 0.24 : 0.3;
           if (!isSmoothEv && p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
             this.pendingPops.push({
               delay: 0.16,
@@ -269,10 +336,18 @@ export class VirtualGearbox {
       }
     }
 
-    // 4. 转速计算 + 离合滑磨 + 干脆补油 + 断油 + 红线限转
+    // 4. 动态转速模型：基础车速齿比转速 + 全档位弹性油门转速修正（同车速下大油门与轻巡航层次分明）
     let targetRpm = Math.max(p.idleRpm, this.wheelRpmToEngineRpm(speedMs, this.gear));
-    if (this.gear === 0 && speedMs < 4.5 && this.load > 0.15) {
-      targetRpm = Math.max(targetRpm, p.idleRpm + this.load * 1350);
+    if (!isSmoothEv && !overrun && this.load > 0.18) {
+      if (this.gear === 0 && speedMs < 5.5) {
+        // 起步阶段液力变矩器/离合弹性拉转，起步瞬间立刻有劲
+        targetRpm = Math.max(targetRpm, p.idleRpm + this.load * 1350);
+      } else {
+        // 中低速深油门叠加弹性转速上浮，高速巡航自然收敛为 0
+        const speedAtten = clamp(1 - speedKmh / 145, 0.1, 1);
+        const throttleSlip = Math.max(0, this.load - 0.25) * 440 * speedAtten;
+        targetRpm = Math.min(p.redlineRpm * 0.97, targetRpm + throttleSlip);
+      }
     }
 
     let effectiveLoad = this.load;
@@ -356,7 +431,8 @@ export class VirtualGearbox {
       revLimiter,
       popTrigger: this.popCounter,
       bovTrigger: this.bovCounter,
-      shiftRange: [Math.round(downRpm), Math.round(upRpm)]
+      shiftRange: [Math.round(downRpm), Math.round(upRpm)],
+      driveState: this.driveState
     };
   }
 }
