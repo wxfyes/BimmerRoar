@@ -30,8 +30,8 @@ import androidx.core.content.ContextCompat;
 /**
  * 安卓锁屏/后台保活前台服务：
  * 1. 持有 PARTIAL_WAKE_LOCK + 前台通知，防止锁屏或切高德导航后系统冻结音频与 GPS
- * 2. 原生 LocationManager 持续推流给前端 __onNativeLocation（锁屏不断定位）
- * 3. 原生 SensorManager（线性加速度 + 陀螺仪）推流给前端 __onNativeMotion（硬件重力剥离）
+ * 2. 仅监听纯 GPS_PROVIDER（严禁混入 NETWORK_PROVIDER 基站漂移定位，彻底杜绝坐标串台导致油门乱加！）
+ * 3. 原生 SensorManager 结合重力向量垂直投影彻底剥离路面上下颠簸，只推流纯水平加速度与真实转弯角速度
  * 4. 后台 50Hz 心跳驱动前端 __bimmerNativeTick（防止息屏冻结 requestAnimationFrame）
  */
 public class RoarForegroundService extends Service implements LocationListener, SensorEventListener {
@@ -52,6 +52,12 @@ public class RoarForegroundService extends Service implements LocationListener, 
     private boolean tickRunning = false;
     private long lastTickMs = 0L;
 
+    // 单位重力向量（用于剥离路面垂直颠簸，并精确投影出绕重力轴的真实转弯角速度）
+    private float gxUnit = 0f;
+    private float gyUnit = 1f;
+    private float gzUnit = 0f;
+    private boolean hasGravity = false;
+
     private float latestHorizAccel = 0f;
     private float latestYawRate = 0f;
     private long lastMotionPushMs = 0L;
@@ -65,7 +71,6 @@ public class RoarForegroundService extends Service implements LocationListener, 
             float dt = Math.min(0.08f, Math.max(0.005f, (now - lastTickMs) / 1000f));
             lastTickMs = now;
 
-            // 仅在 App 处于后台/锁屏时由原生 50Hz 接管步进；前台由 WebView rAF 自然驱动避免双倍步进
             if (!MainActivity.isActivityInForeground()) {
                 MainActivity.dispatchNativeTick(dt);
             }
@@ -101,13 +106,7 @@ public class RoarForegroundService extends Service implements LocationListener, 
         boolean hasLocPerm = hasLocationPermission();
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
-                if (hasLocPerm) {
-                    fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
-                }
-                startForeground(NOTIFICATION_ID, notification, fgsType);
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
                 if (hasLocPerm) {
                     fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
@@ -117,7 +116,6 @@ public class RoarForegroundService extends Service implements LocationListener, 
                 startForeground(NOTIFICATION_ID, notification);
             }
         } catch (Throwable ignored) {
-            // 兜底保护：任何极端 ROM 限制下退回纯媒体前台服务不闪退
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -130,7 +128,7 @@ public class RoarForegroundService extends Service implements LocationListener, 
 
         if (wakeLock != null && !wakeLock.isHeld()) {
             try {
-                wakeLock.acquire(8 * 60 * 60 * 1000L); // 最长 8 小时兜底防泄露
+                wakeLock.acquire(8 * 60 * 60 * 1000L);
             } catch (Throwable ignored) {
             }
         }
@@ -154,14 +152,10 @@ public class RoarForegroundService extends Service implements LocationListener, 
     private void startLocationUpdates() {
         if (gpsRegistered || locationManager == null) return;
         try {
+            // 严格仅订阅高精度纯卫星 GPS_PROVIDER，绝不混入基站 NETWORK_PROVIDER，彻底消除坐标跳变导致油门乱加
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                         LocationManager.GPS_PROVIDER, 400L, 0f, this, Looper.getMainLooper());
-                gpsRegistered = true;
-            }
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                        LocationManager.NETWORK_PROVIDER, 1500L, 0f, this, Looper.getMainLooper());
                 gpsRegistered = true;
             }
         } catch (SecurityException | IllegalArgumentException ignored) {
@@ -180,6 +174,11 @@ public class RoarForegroundService extends Service implements LocationListener, 
     private void startMotionSensors() {
         if (sensorsRegistered || sensorManager == null) return;
         try {
+            Sensor gravity = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
+            if (gravity != null) {
+                sensorManager.registerListener(this, gravity, SensorManager.SENSOR_DELAY_GAME);
+                sensorsRegistered = true;
+            }
             Sensor linAcc = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
             if (linAcc != null) {
                 sensorManager.registerListener(this, linAcc, SensorManager.SENSOR_DELAY_GAME);
@@ -201,6 +200,9 @@ public class RoarForegroundService extends Service implements LocationListener, 
         } catch (Throwable ignored) {
         }
         sensorsRegistered = false;
+        hasGravity = false;
+        latestHorizAccel = 0f;
+        latestYawRate = 0f;
     }
 
     private void startBgTick() {
@@ -218,6 +220,8 @@ public class RoarForegroundService extends Service implements LocationListener, 
     @Override
     public void onLocationChanged(Location loc) {
         if (loc == null) return;
+        // 双重保险：只放行真实卫星 GPS 数据
+        if (!LocationManager.GPS_PROVIDER.equals(loc.getProvider())) return;
         double speed = loc.hasSpeed() ? loc.getSpeed() : -1.0;
         double acc = loc.hasAccuracy() ? loc.getAccuracy() : 15.0;
         long ts = loc.getTime() > 0 ? loc.getTime() : System.currentTimeMillis();
@@ -237,21 +241,46 @@ public class RoarForegroundService extends Service implements LocationListener, 
     public void onSensorChanged(SensorEvent event) {
         if (event == null || event.sensor == null || event.values == null || event.values.length < 3) return;
         int type = event.sensor.getType();
+
+        if (type == Sensor.TYPE_GRAVITY) {
+            float gx = event.values[0];
+            float gy = event.values[1];
+            float gz = event.values[2];
+            float len = (float) Math.sqrt(gx * gx + gy * gy + gz * gz);
+            if (len > 1.0f) {
+                gxUnit = gx / len;
+                gyUnit = gy / len;
+                gzUnit = gz / len;
+                hasGravity = true;
+            }
+            return;
+        }
+
         if (type == Sensor.TYPE_LINEAR_ACCELERATION) {
-            // 硬件线性加速度已剥离重力；取三轴平面主加速度并过滤小颠簸
             float ax = event.values[0];
             float ay = event.values[1];
             float az = event.values[2];
-            float mag = (float) Math.sqrt(ax * ax + ay * ay + az * az);
-            float clean = mag > 0.35f ? Math.min(7.5f, mag - 0.35f) : 0f;
-            float alpha = clean > latestHorizAccel ? 0.38f : 0.16f;
-            latestHorizAccel = latestHorizAccel * (1f - alpha) + clean * alpha;
+            float horiz;
+            if (hasGravity) {
+                // 与 iOS CoreMotion 同源数学：减掉沿重力轴的垂直路面颠簸，只留纯水平加速度
+                float vert = ax * gxUnit + ay * gyUnit + az * gzUnit;
+                float hx = ax - vert * gxUnit;
+                float hy = ay - vert * gyUnit;
+                float hz = az - vert * gzUnit;
+                horiz = (float) Math.sqrt(hx * hx + hy * hy + hz * hz);
+            } else {
+                horiz = 0f;
+            }
+            // 与 iOS 保持一致：先做轻度平滑，原始死区交由前端统一扣除（绝不二次错算）
+            float alpha = horiz > latestHorizAccel ? 0.35f : 0.18f;
+            latestHorizAccel = latestHorizAccel * (1f - alpha) + Math.min(8.0f, horiz) * alpha;
         } else if (type == Sensor.TYPE_GYROSCOPE) {
-            float gz = Math.abs(event.values[2]);
-            float gx = Math.abs(event.values[0]);
-            float gy = Math.abs(event.values[1]);
-            // 无论手机竖放还是横放支架，取绕车身垂直轴的最大角速度判断转弯
-            float yaw = Math.max(gz, Math.max(gx, gy) * 0.65f);
+            float rx = event.values[0];
+            float ry = event.values[1];
+            float rz = event.values[2];
+            float yaw = hasGravity
+                    ? Math.abs(rx * gxUnit + ry * gyUnit + rz * gzUnit)
+                    : Math.abs(rz);
             latestYawRate = latestYawRate * 0.72f + yaw * 0.28f;
         }
 

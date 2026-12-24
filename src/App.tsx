@@ -275,11 +275,11 @@ export const App: React.FC = () => {
         } catch {
           // 忽略
         }
-        // 只要开启了黑匣子调试模式，一点火就自动开始循环录参（免手动点开始录制！）
+        // 只要开启了黑匣子调试模式，一点火就自动继续环形录参（保留上一趟日志不误清，免手动点开始录制）
         if (debugModeRef.current && !debugRecordingRef.current) {
-          debugLogsRef.current = [];
-          debugRecStartRef.current = performance.now();
-          setDebugCount(0);
+          if (debugLogsRef.current.length === 0) {
+            debugRecStartRef.current = performance.now();
+          }
           setDebugRecording(true);
         }
         setStatusText(provider.getStatus());
@@ -611,11 +611,36 @@ export const App: React.FC = () => {
   const handleCopyDebugLog = useCallback(async () => {
     const rows = debugLogsRef.current;
     if (rows.length === 0) {
-      showToast('暂无录制数据，请先点「开始录制」开一段路');
+      showToast('暂无录制数据，请先开启黑匣子并点火开一段路');
       return;
     }
-    const header = `# BimmerRoar v1.6.2 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.6.3 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
+
+    // 1. 优先走 Android / iOS 原生系统剪贴板（100% 绕过 WebView 权限限制，必成功！）
+    const androidBridge = getNativeAndroidBridge();
+    if (androidBridge?.copyText) {
+      try {
+        if (androidBridge.copyText(text)) {
+          showToast(`已复制 ${rows.length} 帧实车日志，直接去粘贴发送即可！`);
+          return;
+        }
+      } catch {
+        // 降级
+      }
+    }
+    const iosBridge = getNativeIosBridge();
+    if (iosBridge) {
+      try {
+        iosBridge.postMessage({ cmd: 'copyText', text });
+        showToast(`已复制 ${rows.length} 帧实车日志，直接去粘贴发送即可！`);
+        return;
+      } catch {
+        // 降级
+      }
+    }
+
+    // 2. Web / 浏览器剪贴板兜底
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
@@ -623,19 +648,24 @@ export const App: React.FC = () => {
         return;
       }
     } catch {
-      // iOS WKWebView 剪贴板降级
+      // 降级
     }
     try {
       const ta = document.createElement('textarea');
       ta.value = text;
+      ta.setAttribute('readonly', '');
       ta.style.position = 'fixed';
-      ta.style.opacity = '0';
+      ta.style.top = '0';
+      ta.style.left = '0';
+      ta.style.width = '1px';
+      ta.style.height = '1px';
       document.body.appendChild(ta);
       ta.focus();
       ta.select();
-      document.execCommand('copy');
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy');
       document.body.removeChild(ta);
-      showToast(`已复制 ${rows.length} 帧实车日志，可直接粘贴发送！`);
+      showToast(ok ? `已复制 ${rows.length} 帧实车日志，可直接粘贴发送！` : '复制受限，请更新新版客户端');
     } catch {
       showToast('复制失败，请检查系统剪贴板权限');
     }

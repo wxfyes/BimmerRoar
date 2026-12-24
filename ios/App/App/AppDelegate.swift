@@ -360,6 +360,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         case "setAutoCarPlay":
             autoStopOnDisconnectEnabled = asBool(body["enabled"], true)
 
+        case "copyText":
+            if let text = body["text"] as? String {
+                DispatchQueue.main.async {
+                    UIPasteboard.general.string = text
+                }
+            }
+
         case "start":
             configureCarPlayAudioSession(activate: true)
             NativeRoarEngine.shared.start()

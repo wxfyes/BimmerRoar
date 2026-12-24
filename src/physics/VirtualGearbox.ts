@@ -350,17 +350,20 @@ export class VirtualGearbox {
                 : this.mode === 'eco'
                   ? p.redlineRpm * 0.26
                   : p.redlineRpm * (0.35 + brakeBias * 0.6);
-        // 定速高档低转巡航中突然深踩油门超车，触发真宝马 Kickdown 瞬时降档爆发！
+        // 仅在真正处于高档低转定速巡航（>=4档且转速低于 2.4 倍怠速）突然地板油超车时，才触发一次 Kickdown 降档；
+        // 严格遵守 holdDownTimer 防抖锁，绝不在正常提速刚升档后反复降档补油乱轰！
         const wantKickdown =
           !isSmoothEv &&
           !overrun &&
           this.mode !== 'eco' &&
-          (accel > 1.1 || this.load > 0.56) &&
-          rawGearRpm < p.redlineRpm * 0.52 &&
-          nextLowRpm < p.redlineRpm * 0.86;
+          this.gear >= 3 &&
+          accel > 2.2 &&
+          this.load > 0.72 &&
+          rawGearRpm < p.idleRpm * 2.4 &&
+          nextLowRpm < p.redlineRpm * 0.82;
         const shouldDownshift =
           (overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < downRpm) || wantKickdown;
-        const canDownshift = this.holdDownTimer <= 0 || rawGearRpm < p.idleRpm * 1.45 || wantKickdown;
+        const canDownshift = this.holdDownTimer <= 0 || rawGearRpm < p.idleRpm * 1.45;
         if (canDownshift && shouldDownshift && nextLowRpm < p.redlineRpm * 0.92) {
           this.gear--;
           this.shifting = isSmoothEv ? 'none' : 'down';

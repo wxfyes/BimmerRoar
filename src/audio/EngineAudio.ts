@@ -350,6 +350,7 @@ export interface NativeAndroidBridge {
   stopService: () => void;
   setAutoStop: (enabled: boolean) => void;
   ready: (autoStop: boolean) => void;
+  copyText?: (text: string) => boolean;
 }
 
 declare global {

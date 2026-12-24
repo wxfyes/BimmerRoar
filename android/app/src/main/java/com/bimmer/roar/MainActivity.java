@@ -1,6 +1,8 @@
 package com.bimmer.roar;
 
 import android.Manifest;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -308,6 +310,20 @@ public class MainActivity extends BridgeActivity {
         public void ready(boolean autoStop) {
             autoStopOnDisconnect = autoStop;
             mainHandler.post(() -> checkAndNotifyAudioRoute(true));
+        }
+
+        @JavascriptInterface
+        public boolean copyText(String text) {
+            if (text == null) return false;
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("BimmerRoarLog", text));
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+            return false;
         }
     }
 }
