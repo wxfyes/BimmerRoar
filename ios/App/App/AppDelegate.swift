@@ -49,6 +49,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     private var isCarPlayConnected = false
     private var currentCarPlayPortName = ""
     private var pendingCarPlayWork: DispatchWorkItem?
+    private var autoStopOnDisconnectEnabled = true
 
     // MARK: - AVAudioSession 配置（.playback + .mixWithOthers；严禁传 .allowBluetoothA2DP 否则 .playback 下会抛 OSStatus -50 失败！）
     private func configureCarPlayAudioSession(activate: Bool = true) {
@@ -131,10 +132,52 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     }
 
     @objc private func handleAudioRouteChange(_ notification: Notification) {
+        let reasonRaw = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+        let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw)
+        let status = inspectCurrentCarPlayRoute()
+
+        // 若是外接车载设备断开（.oldDeviceUnavailable）且掉回手机内置扬声器，绝不再去拉活引擎，直接走断开自动熄火！
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let fellBackToBuiltIn = outputs.allSatisfy { $0.portType == .builtInSpeaker || $0.portType == .builtInReceiver }
+        if reason == .oldDeviceUnavailable && fellBackToBuiltIn && !status.connected {
+            triggerCarPlayDisconnectAutoStop(status: status)
+            return
+        }
+
         // 连接/切换无线 CarPlay、蓝牙车载音响时重新确保混音会话与原生引擎活跃
         rapidInterruptCount = 0
-        scheduleMixResume(delay: 0.35)
+        if status.connected {
+            scheduleMixResume(delay: 0.35)
+        }
         checkCarPlayRouteChange(isInitial: false)
+    }
+
+    private func triggerCarPlayDisconnectAutoStop(status: (connected: Bool, portName: String, portType: String, currentOutput: String)) {
+        pendingCarPlayWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            let confirmed = self.inspectCurrentCarPlayRoute()
+            let curOutputs = AVAudioSession.sharedInstance().currentRoute.outputs
+            let stillBuiltIn = curOutputs.allSatisfy { $0.portType == .builtInSpeaker || $0.portType == .builtInReceiver }
+            if !confirmed.connected && (stillBuiltIn || self.isCarPlayConnected) {
+                self.isCarPlayConnected = false
+                self.currentCarPlayPortName = ""
+                // 原生层直接强制熄火静音，彻底杜绝锁屏后台在裤兜里继续怠速！
+                if self.autoStopOnDisconnectEnabled {
+                    self.pendingResumeWork?.cancel()
+                    NativeRoarEngine.shared.stop()
+                }
+                self.notifyCarPlayStateToWeb(
+                    connected: false,
+                    portName: "",
+                    portType: confirmed.portType,
+                    currentOutput: confirmed.currentOutput,
+                    isInitial: false
+                )
+            }
+        }
+        pendingCarPlayWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
     }
 
     @objc private func handleMediaServicesReset(_ notification: Notification) {
@@ -224,25 +267,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
             pendingCarPlayWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
         } else {
-            // 更新当前输出设备信息，若原本连着车机则防抖 2.5s 后才确认断开
+            // 更新当前输出设备信息，若原本连着车机则防抖 2.2s 后原生+前端同步强制熄火
             if isCarPlayConnected {
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self = self else { return }
-                    let confirmed = self.inspectCurrentCarPlayRoute()
-                    if !confirmed.connected && self.isCarPlayConnected {
-                        self.isCarPlayConnected = false
-                        self.currentCarPlayPortName = ""
-                        self.notifyCarPlayStateToWeb(
-                            connected: false,
-                            portName: "",
-                            portType: confirmed.portType,
-                            currentOutput: confirmed.currentOutput,
-                            isInitial: false
-                        )
-                    }
-                }
-                pendingCarPlayWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+                triggerCarPlayDisconnectAutoStop(status: status)
             } else {
                 notifyCarPlayStateToWeb(
                     connected: false,
@@ -320,12 +347,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
 
         switch cmd {
         case "ready":
+            if body["autoStop"] != nil {
+                autoStopOnDisconnectEnabled = asBool(body["autoStop"], true)
+            }
             configureCarPlayAudioSession(activate: true)
             checkCarPlayRouteChange(isInitial: true)
             // 冷启动连 CarPlay 时路由切换可能有 0.5~1.2s 延迟，补查一次确保 100% 命中自动点火
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
                 self?.checkCarPlayRouteChange(isInitial: true)
             }
+
+        case "setAutoCarPlay":
+            autoStopOnDisconnectEnabled = asBool(body["enabled"], true)
 
         case "start":
             configureCarPlayAudioSession(activate: true)

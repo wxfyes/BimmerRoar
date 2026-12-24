@@ -187,6 +187,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     audioRef.current?.setSettings(settings);
     gpsRef.current.setMotionFusion(settings.motionFusion);
+    const bridge = getNativeIosBridge();
+    if (bridge) {
+      try {
+        bridge.postMessage({ cmd: 'setAutoCarPlay', enabled: settings.autoStartOnCarPlay });
+      } catch {
+        // 忽略
+      }
+    }
   }, [settings]);
 
   // 前台恢复 AudioContext（针对 iOS Safari / 切换 App 后自动保活）
@@ -243,6 +251,13 @@ export const App: React.FC = () => {
         activeProviderRef.current = provider;
         gearbox.reset();
         setRunning(true);
+        // 只要开启了黑匣子调试模式，一点火就自动开始循环录参（免手动点开始录制！）
+        if (debugModeRef.current && !debugRecordingRef.current) {
+          debugLogsRef.current = [];
+          debugRecStartRef.current = performance.now();
+          setDebugCount(0);
+          setDebugRecording(true);
+        }
         setStatusText(provider.getStatus());
         void acquireWakeLock();
       } catch (err) {
@@ -315,7 +330,8 @@ export const App: React.FC = () => {
       } else {
         setCarPlayPort(null);
         manualStoppedInCarPlayRef.current = false;
-        if (settingsRef.current.autoStartOnCarPlay && startedByCarPlayRef.current && runningRef.current) {
+        // 无论之前是自动点火还是手动点火，只要开启了“断开自动熄火”且收到 CarPlay/车机断开事件，一律立即熄火！
+        if (settingsRef.current.autoStartOnCarPlay && !ev.isInitial && runningRef.current) {
           stopEngine(true);
           showToast('已断开 CarPlay，引擎自动熄火');
         }
@@ -329,7 +345,7 @@ export const App: React.FC = () => {
       if (bridge) {
         try {
           readySent = true;
-          bridge.postMessage({ cmd: 'ready' });
+          bridge.postMessage({ cmd: 'ready', autoStop: settingsRef.current.autoStartOnCarPlay });
         } catch {
           readySent = false;
         }
@@ -550,7 +566,7 @@ export const App: React.FC = () => {
       showToast('暂无录制数据，请先点「开始录制」开一段路');
       return;
     }
-    const header = `# BimmerRoar v1.5.2 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.5.3 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1072,13 +1088,24 @@ export const App: React.FC = () => {
 
                 <label className="toggle-item">
                   <div>
-                    <strong>实车黑匣子调试模式（录参标定）</strong>
-                    <small>显示实时车速/G值/油门/音量，支持一键录帧并复制发给 AI 精调</small>
+                    <strong>实车黑匣子调试模式（自动录参标定）</strong>
+                    <small>开启后点火即自动循环记录最近 3 分钟数据，下车直接点「复制日志」</small>
                   </div>
                   <input
                     type="checkbox"
                     checked={debugMode}
-                    onChange={(e) => setDebugMode(e.target.checked)}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setDebugMode(on);
+                      if (on && runningRef.current && !debugRecordingRef.current) {
+                        debugLogsRef.current = [];
+                        debugRecStartRef.current = performance.now();
+                        setDebugCount(0);
+                        setDebugRecording(true);
+                      } else if (!on) {
+                        setDebugRecording(false);
+                      }
+                    }}
                   />
                 </label>
               </div>
