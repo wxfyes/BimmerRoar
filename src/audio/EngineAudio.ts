@@ -345,6 +345,13 @@ interface NativeIosMessageHandler {
   postMessage: (msg: Record<string, unknown>) => void;
 }
 
+export interface NativeAndroidBridge {
+  startService: (carName: string) => void;
+  stopService: () => void;
+  setAutoStop: (enabled: boolean) => void;
+  ready: (autoStop: boolean) => void;
+}
+
 declare global {
   interface Window {
     __bimmerAudioResume?: () => void;
@@ -352,6 +359,7 @@ declare global {
     __onNativeBridgeReady?: () => void;
     __onNativeSampleStatus?: (info: { packId: string; ready: boolean }) => void;
     __onCarPlayStateChange?: (event: CarPlayStateEvent) => void;
+    BimmerAndroid?: NativeAndroidBridge;
     webkit?: {
       messageHandlers?: {
         bimmerNative?: NativeIosMessageHandler;
@@ -364,6 +372,11 @@ declare global {
 export function getNativeIosBridge(): NativeIosMessageHandler | null {
   if (typeof window === 'undefined') return null;
   return window.webkit?.messageHandlers?.bimmerNative ?? null;
+}
+
+export function getNativeAndroidBridge(): NativeAndroidBridge | null {
+  if (typeof window === 'undefined') return null;
+  return window.BimmerAndroid ?? null;
 }
 
 function isNativeIosApp(): boolean {

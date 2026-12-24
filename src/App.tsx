@@ -13,7 +13,12 @@ import {
   Volume2,
   X
 } from 'lucide-react';
-import { EngineAudio, getNativeIosBridge, type CarPlayStateEvent } from './audio/EngineAudio';
+import {
+  EngineAudio,
+  getNativeAndroidBridge,
+  getNativeIosBridge,
+  type CarPlayStateEvent
+} from './audio/EngineAudio';
 import { MClusterGauge } from './components/MClusterGauge';
 import { VirtualGearbox } from './physics/VirtualGearbox';
 import { CAR_PRESETS } from './presets/cars';
@@ -175,9 +180,18 @@ export const App: React.FC = () => {
   }, [carId, driveMode, settings]);
 
   // 同步车型、模式、设置到引擎
+  const presetNameRef = useRef(preset.name);
+  presetNameRef.current = preset.name;
   useEffect(() => {
     audioRef.current?.setPreset(preset);
     gearboxRef.current?.setPreset(preset);
+    if (runningRef.current) {
+      try {
+        getNativeAndroidBridge()?.startService(preset.name);
+      } catch {
+        // 忽略
+      }
+    }
   }, [preset]);
 
   useEffect(() => {
@@ -194,6 +208,11 @@ export const App: React.FC = () => {
       } catch {
         // 忽略
       }
+    }
+    try {
+      getNativeAndroidBridge()?.setAutoStop(settings.autoStartOnCarPlay);
+    } catch {
+      // 忽略
     }
   }, [settings]);
 
@@ -251,6 +270,11 @@ export const App: React.FC = () => {
         activeProviderRef.current = provider;
         gearbox.reset();
         setRunning(true);
+        try {
+          getNativeAndroidBridge()?.startService(presetNameRef.current);
+        } catch {
+          // 忽略
+        }
         // 只要开启了黑匣子调试模式，一点火就自动开始循环录参（免手动点开始录制！）
         if (debugModeRef.current && !debugRecordingRef.current) {
           debugLogsRef.current = [];
@@ -287,6 +311,11 @@ export const App: React.FC = () => {
       manualStoppedInCarPlayRef.current = true;
     }
     audioRef.current?.stop();
+    try {
+      getNativeAndroidBridge()?.stopService();
+    } catch {
+      // 忽略
+    }
     activeProviderRef.current.stop();
     demoRef.current.reset();
     gearboxRef.current?.reset();
@@ -333,7 +362,7 @@ export const App: React.FC = () => {
         // 无论之前是自动点火还是手动点火，只要开启了“断开自动熄火”且收到 CarPlay/车机断开事件，一律立即熄火！
         if (settingsRef.current.autoStartOnCarPlay && !ev.isInitial && runningRef.current) {
           stopEngine(true);
-          showToast('已断开 CarPlay，引擎自动熄火');
+          showToast('已断开车机音频，引擎自动熄火');
         }
       }
     };
@@ -341,11 +370,20 @@ export const App: React.FC = () => {
     let readySent = false;
     const pingReady = (force = false) => {
       if (readySent && !force) return;
-      const bridge = getNativeIosBridge();
-      if (bridge) {
+      const iosBridge = getNativeIosBridge();
+      const androidBridge = getNativeAndroidBridge();
+      if (iosBridge) {
         try {
           readySent = true;
-          bridge.postMessage({ cmd: 'ready', autoStop: settingsRef.current.autoStartOnCarPlay });
+          iosBridge.postMessage({ cmd: 'ready', autoStop: settingsRef.current.autoStartOnCarPlay });
+        } catch {
+          readySent = false;
+        }
+      }
+      if (androidBridge) {
+        try {
+          readySent = true;
+          androidBridge.ready(settingsRef.current.autoStartOnCarPlay);
         } catch {
           readySent = false;
         }
@@ -527,10 +565,20 @@ export const App: React.FC = () => {
       }
     };
 
-    // 暴露给 iOS 原生 AppDelegate 后台定时器和 CoreLocation 回调，锁屏时持续同步油门与换挡
+    // 暴露给 iOS / Android 原生后台保活服务定时器，锁屏或切导航时持续同步油门、换挡与声浪
+    let lastBgAudioCheck = 0;
     window.__bimmerNativeTick = (dt: number) => {
-      const clampedDt = Math.min(0.12, Math.max(0.01, dt || 0.05));
-      stepEngine(clampedDt, true);
+      const now = performance.now();
+      if (now - lastTick < 14) return; // 与前台 setInterval 去重，绝不双倍步进
+      const realDt = Math.min(0.12, Math.max(0.01, (now - lastTick) / 1000 || dt || 0.02));
+      lastTick = now;
+      if (now - lastBgAudioCheck > 900) {
+        lastBgAudioCheck = now;
+        if (audioRef.current?.getAudioState() === 'suspended') {
+          void audioRef.current.resumeIfNeeded();
+        }
+      }
+      stepEngine(realDt, true);
     };
 
     const timer = window.setInterval(() => {
@@ -566,7 +614,7 @@ export const App: React.FC = () => {
       showToast('暂无录制数据，请先点「开始录制」开一段路');
       return;
     }
-    const header = `# BimmerRoar v1.6.1 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.6.2 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1060,11 +1108,11 @@ export const App: React.FC = () => {
 
                 <label className="toggle-item">
                   <div>
-                    <strong>连上 CarPlay 自动点火（断开自动熄火）</strong>
+                    <strong>连上 CarPlay / 车载蓝牙自动点火（断开自动熄火）</strong>
                     <small>
                       {currentAudioOutput
                         ? `当前音频输出：${currentAudioOutput}`
-                        : '检测到无线/有线 CarPlay 自动切 GPS 并开启声浪'}
+                        : '检测到 CarPlay 或车载蓝牙音频连接时自动切 GPS 并开启声浪'}
                     </small>
                   </div>
                   <input
