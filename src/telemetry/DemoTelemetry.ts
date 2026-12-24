@@ -104,15 +104,15 @@ export class DemoTelemetry implements TelemetryProvider {
         b = Math.min(0.25, -err * 0.08);
       } else {
         // 维持匀速所需的微小巡航油门 (约 10%~16%)
-        const holdDrag = 0.22 + 0.00028 * this.speedMs * this.speedMs;
-        const maxDrive = Math.max(0.5, 7.4 * Math.max(0.1, 1 - this.speedMs / 82));
+        const holdDrag = 0.52 + 0.00022 * this.speedMs * this.speedMs;
+        const maxDrive = Math.max(0.5, 8.4 * Math.max(0.24, 1 - this.speedMs / 125));
         t = Math.min(0.22, holdDrag / maxDrive);
       }
     }
 
-    // 贴近真实带档发动机制动/宝马 i3 动能回收的滑行减速度（不再像无摩擦冰面滑半分钟）
-    const drag = 0.58 + 0.00045 * this.speedMs * this.speedMs;
-    const drive = 7.4 * t * Math.max(0, 1 - this.speedMs / 82);
+    // 贴近真实 M Power / 超跑演示台极速（0-100 约 4.0s，160+ 依然充沛，极速 320+ km/h 轻松拉满 M1~M8）
+    const drag = 0.52 + 0.00022 * this.speedMs * this.speedMs;
+    const drive = 8.4 * t * Math.max(0.24, 1 - this.speedMs / 125);
     const braking = 9.6 * b;
 
     const a = drive - braking - (this.speedMs > 0.1 ? drag : 0);
