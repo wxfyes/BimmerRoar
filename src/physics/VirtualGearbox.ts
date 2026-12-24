@@ -28,6 +28,7 @@ export class VirtualGearbox {
   private driveArmedTimer = 0;
   private coastTimer = 0;
   private steadyCruiseTimer = 0;
+  private wasOverrunState = false;
   private liftOffArmed = false;
   private driveState: DriveState = 'idle';
 
@@ -67,6 +68,7 @@ export class VirtualGearbox {
     this.driveArmedTimer = 0;
     this.coastTimer = 0;
     this.steadyCruiseTimer = 0;
+    this.wasOverrunState = false;
     this.liftOffArmed = false;
     this.driveState = 'idle';
   }
@@ -155,18 +157,16 @@ export class VirtualGearbox {
     } else if (speedMs < 0.7 && accel < 0.45) {
       // 停车等红灯抗 GPS 微小漂移，锁定极低怠速负载
       targetLoad = 0.03;
-    } else if (accel <= -0.35) {
-      // 明确收油/刹车（扣除 GPS ±0.25 m/s² 正常微抖死区；低至 2.5 km/h 快刹停也保持收声不反弹）
+    } else if (accel <= -0.32 || (this.wasOverrunState && accel < -0.15)) {
+      // 迟滞防抖：进入滑行门槛 -0.32（抗巡航 GPS 微抖）；一旦处于滑行，直到 accel >= -0.15 才退出，
+      // 彻底修复日志 41.5s / 111.5s 减速缓和到 -0.33 时误跳回 cruise 导致音量突然反弹！
       targetLoad = 0;
       overrun = speedMs > 0.75;
-    } else if (accel > -0.25) {
+    } else {
       const cornerMul = isCornering ? 0.8 : 1.0;
       targetLoad = clamp((0.15 + 0.24 * Math.max(0, accel) * (0.58 + 0.85 * settings.intensity)) * cornerMul, 0.07, 1);
-    } else {
-      // -0.35 ~ -0.25 轻缓过渡区：维持柔和低负载，不突兀切收油乱降档
-      targetLoad = 0.06;
-      overrun = false;
     }
+    this.wasOverrunState = overrun;
 
     const loadTau = targetLoad > this.load ? 0.045 : overrun ? 0.085 : 0.1;
     this.load += (targetLoad - this.load) * (1 - Math.exp(-dt / loadTau));

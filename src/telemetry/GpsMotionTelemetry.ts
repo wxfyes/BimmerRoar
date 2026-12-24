@@ -308,16 +308,16 @@ export class GpsMotionTelemetry implements TelemetryProvider {
 
     const isCornering = this.yawRate > 0.28 && this.lastSpeed > 2.5;
 
-    // 回归 v1.4.2 纯净稳健 GPS 物理内核：
-    // 无符号手机加速度计无法分辨车头/车尾方向，在 1Hz GPS 滞后窗口内会把刹车 G 值与颠簸误判成地板油；
-    // 因此彻底禁止无符号惯导往行驶中的油门/加速度里乱加正向 G 值，仅保留纯粹平滑的 GPS 车速与真实加速度！
-    const predWindow = Math.min(elapsed, signalLost ? 0 : 0.16);
+    // 回归 v1.4.2 丝滑连续外推核心（彻底根治 CSV 实锤的“0.16s 陡跳 + 0.84s 死平卡顿”假升档阶梯！）：
+    // iOS/Android 卫星 GPS 为 1Hz（每秒 1 帧），必须做完整 0.95s 周期线性外推，
+    // 配合 0.15s 柔和速度滤波，让帧间车速与转速像真车指针一样如丝绸般连续爬升，彻底消除 25->28->32 生硬阶梯跳！
+    const predWindow = Math.min(elapsed, signalLost ? 0 : 0.95);
     const predSpeed =
       this.lastSpeed < 0.45
         ? 0
-        : Math.max(0, this.lastSpeed + effectiveAccel * predWindow);
+        : Math.max(0, this.lastSpeed + effectiveAccel * 0.9 * predWindow);
 
-    const speedTau = signalLost ? 0.22 : predSpeed > this.smoothSpeed ? 0.08 : 0.07;
+    const speedTau = signalLost ? 0.24 : predSpeed > this.smoothSpeed ? 0.15 : 0.13;
     this.smoothSpeed += (predSpeed - this.smoothSpeed) * (1 - Math.exp(-dt / speedTau));
 
     return {

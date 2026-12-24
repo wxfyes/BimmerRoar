@@ -1467,15 +1467,20 @@ export class EngineAudio {
     const liftOffWave = this.liftOffTimer > 0 ? Math.sin((this.liftOffTimer / 0.34) * Math.PI) : 0;
 
     // 全速域智能定速巡航检测：无论 40 km/h 市区匀速还是 80/120 km/h 高速定速，只要稳住车速 > 0.85s 自动平滑关闭主动排气阀门；
-    // 一旦右脚再踩油门提速，0.055s 瞬间弹开阀门爆发！
-    const isSteadyCruise = speedKmh >= 18 && !overrun && loadInput < 0.28;
+    // 只有真正踩油门加速（loadInput >= 0.26）才 0.055s 秒开阀门！从定速松脚滑行时阀门柔和过渡，绝不反弹跳大声！
+    const isSteadyCruise = speedKmh >= 18 && !overrun && loadInput < 0.26;
     if (isSteadyCruise) {
       this.cruiseTimer += dt;
-    } else {
+    } else if (loadInput >= 0.26 || speedKmh < 12) {
       this.cruiseTimer = 0;
     }
-    const targetCalm = this.cruiseTimer > 0.85 ? modeSpec.cruiseCalmMax : 0;
-    const calmTau = targetCalm > this.cruiseCalm ? 1.05 : 0.055;
+    const targetCalm =
+      this.cruiseTimer > 0.85
+        ? modeSpec.cruiseCalmMax
+        : overrun
+          ? this.cruiseCalm * 0.65
+          : 0;
+    const calmTau = targetCalm > this.cruiseCalm ? 1.05 : loadInput >= 0.26 ? 0.055 : 0.35;
     this.cruiseCalm += (targetCalm - this.cruiseCalm) * (1 - Math.exp(-dt / calmTau));
 
     // 定速关阀状态下的极轻微自然风阻呼吸（±16 转、±4% 电平柔波，彻底消除固定车速电子单频死板感）
