@@ -191,9 +191,9 @@ export class GpsMotionTelemetry implements TelemetryProvider {
 
         if (this.fwdConfidence >= 1.0 && this.yawRate < 0.35) {
           const dot = this.hx * this.fwdX + this.hy * this.fwdY + this.hz * this.fwdZ;
-          const dead = 0.28;
+          const dead = 0.18;
           const signedClean = Math.abs(dot) > dead ? Math.sign(dot) * Math.min(7.5, Math.abs(dot) - dead) : 0;
-          const sAlpha = Math.abs(signedClean) > Math.abs(this.signedLongG) ? 0.48 : 0.22;
+          const sAlpha = Math.abs(signedClean) > Math.abs(this.signedLongG) ? 0.52 : 0.22;
           this.signedLongG = this.signedLongG * (1 - sAlpha) + signedClean * sAlpha;
         } else {
           this.signedLongG *= 0.7;
@@ -300,6 +300,13 @@ export class GpsMotionTelemetry implements TelemetryProvider {
 
     // 物理加速度变化率限幅（宝马 i3 最大加速 ~7.8 m/s²，最大急刹 ~-10.5 m/s²），彻底过滤 GPS 单帧野点跳变
     if (dt >= 0.12 && dt < 4.0 && this.lastFixTimePerf > 0) {
+      // 惯导交叉防掉点护栏：若 GPS 单帧突然暴跌 > 11 km/h（算成 >3.2 m/s² 急刹），但手机惯导 < 1.6 m/s² 根本没急刹，
+      // 直接判定为高架/树荫 GPS 单帧丢点毛刺，彻底杜绝半路假急刹砸穿车速再 5800 转弹射！
+      const dropDelta = this.lastSpeed - measuredSpeed;
+      if (this.usingNativeMotion && dropDelta > 2.6 && dropDelta / Math.max(0.25, dt) > 3.2 && this.imuAccelBoost < 1.6) {
+        measuredSpeed = this.lastSpeed;
+      }
+
       const maxJumpUp = Math.max(2.8, 7.8 * dt + 1.5);
       const maxJumpDown = Math.max(3.5, 10.5 * dt + 2.0);
       if (measuredSpeed > this.lastSpeed + maxJumpUp) {
@@ -418,25 +425,23 @@ export class GpsMotionTelemetry implements TelemetryProvider {
 
     // 50ms 零延迟惯导精准融合（杜绝一切误触发）：
     // 1) 已自动锁定车头方向（fwdConfidence >= 1.0）：用带正负号的真纵向 G 值（正=踩电门立刻响应，负=刹车立刻收油），彻底消除 1Hz GPS 延迟！
-    // 2) 尚未锁定前的第一脚起步：仅在 0~6.5 km/h 极低速且手机稳在支架（yaw < 0.20）下，用 imuH 提前 0.8s 唤醒起步声浪（0 码绝不可能踩刹车）。
+    // 2) 尚未锁定前的第一脚起步：在 0~8 km/h 极低速且手机稳在支架（yaw < 0.20）下，用 imuH 提前 0.8s 唤醒起步声浪（0 码绝不可能踩刹车）。
     let imuLaunchActive = false;
     if (!signalLost && hasMotion && !isCornering) {
       if (this.fwdConfidence >= 1.0 && this.yawRate < 0.32) {
-        if (this.signedLongG > 0.38) {
-          if (this.lastSpeed < 1.8 && this.yawRate < 0.2) {
-            // 0~6.5 km/h 起步瞬间 50ms 立即唤醒
-            effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 0.92);
-            imuLaunchActive = this.signedLongG > 0.55;
-          } else if (this.lastSpeed >= 1.8) {
-            // 滑行/巡航中突然踩电门：不等 GPS 涨 6 码，50ms 直接翻正爆发！
-            effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 0.88);
-          }
+        if (this.lastSpeed < 2.2 && this.yawRate < 0.22 && this.signedLongG > 0.22) {
+          // 0~8 km/h 轻点电门刚挪动 10cm 立即 50ms 唤醒，告别起步慢半拍！
+          effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 1.05);
+          imuLaunchActive = this.signedLongG > 0.25;
+        } else if (this.lastSpeed >= 2.2 && this.signedLongG > 0.32) {
+          // 滑行/巡航中突然踩电门：不等 GPS 涨 6 码，50ms 直接翻正爆发！
+          effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 0.92);
         } else if (this.signedLongG < -0.5 && this.lastSpeed > 1.5) {
           // 刚踩刹车 50ms 立刻收油，绝不再拖 1 秒！
           effectiveAccel = Math.min(effectiveAccel, this.signedLongG * 0.85);
         }
-      } else if (this.lastSpeed < 1.8 && this.yawRate < 0.2 && this.imuAccelBoost > 0.62 && effectiveAccel >= -0.15) {
-        effectiveAccel = Math.max(effectiveAccel, this.imuAccelBoost * 0.75);
+      } else if (this.lastSpeed < 2.2 && this.yawRate < 0.2 && this.imuAccelBoost > 0.34 && effectiveAccel >= -0.15) {
+        effectiveAccel = Math.max(effectiveAccel, this.imuAccelBoost * 0.85);
         imuLaunchActive = true;
       }
     }

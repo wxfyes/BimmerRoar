@@ -32,7 +32,7 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     rpmExp: 1.1,
     loadWeight: 0.44,
     cruiseAtten: 0.93,
-    coastAtten: 0.22,
+    coastAtten: 0.17,
     highFreqScale: 0.88,
     subBassScale: 0.85,
     volScale: 0.92
@@ -44,7 +44,7 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     rpmExp: 1.05,
     loadWeight: 0.42,
     cruiseAtten: 0.91,
-    coastAtten: 0.20,
+    coastAtten: 0.15,
     highFreqScale: 1.05,
     subBassScale: 1.05,
     volScale: 1.05
@@ -56,7 +56,7 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     rpmExp: 1.42,
     loadWeight: 0.34,
     cruiseAtten: 0.91,
-    coastAtten: 0.22,
+    coastAtten: 0.17,
     highFreqScale: 1.22,
     subBassScale: 0.72,
     volScale: 1.05
@@ -68,7 +68,7 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     rpmExp: 1.0,
     loadWeight: 0.42,
     cruiseAtten: 0.89,
-    coastAtten: 0.18,
+    coastAtten: 0.13,
     highFreqScale: 0.98,
     subBassScale: 1.15,
     volScale: 1.10
@@ -80,7 +80,7 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     rpmExp: 1.18,
     loadWeight: 0.48,
     cruiseAtten: 0.95,
-    coastAtten: 0.26,
+    coastAtten: 0.21,
     highFreqScale: 1.08,
     subBassScale: 1.0,
     volScale: 1.0
@@ -1450,33 +1450,42 @@ export class EngineAudio {
       0.34 * Math.sin(this.flutterP2 + 1.1) +
       0.2 * Math.sin(this.flutterP3 + 2.3);
     const slowEnvelope = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(this.flutterSlow));
-    // 随转速衰减的有机反拖脉动（高转强、低转温柔，绝不变成机械颤音）
+    // 随转速衰减的柔和反拖呼吸（幅度适中，保留自然排气余韵，彻底消除“一喘一喘”忽大忽小）
     const overrunRpmFactor = Math.max(0, Math.min(1, (rpmInput - p.idleRpm * 1.35) / 2600));
     const flutterDepth =
       p.kind === 'ev-jet' || p.id === 'bmw-i3-iconic'
         ? 0
         : driveMode === 'track'
-          ? 0.34
+          ? 0.16
           : driveMode === 'sport'
-            ? 0.26
+            ? 0.12
             : driveMode === 'comfort'
-              ? 0.12
-              : 0.06;
+              ? 0.07
+              : 0.04;
     const flutterSignal = this.coastCalm * overrunRpmFactor * slowEnvelope * organicWave * flutterDepth;
     // 松油最初 0.34s 的节气门关闭“呼—沉”泄压感（先微抬呼气再深沉跌落）
     const liftOffWave = this.liftOffTimer > 0 ? Math.sin((this.liftOffTimer / 0.34) * Math.PI) : 0;
 
-    // 全速域智能定速巡航检测：
-    // 1) 开阀门槛下探至 loadInput >= 0.19（轻踩电门立刻 0.04s 弹开阀门出声，不再闷着等涨 6 码！）
-    // 2) 彻底修复 CSV 实锤的“定速转松油滑行音量跌至 0.02 静音”叠加 Bug：一旦进入 overrun 立刻清零 cruiseTimer 解除 -20dB 叠乘压制！
-    const isSteadyCruise = speedKmh >= 18 && !overrun && loadInput < 0.19;
+    // 全速域智能定速巡航检测（滞回抗抖 + 丝滑渐进开阀）：
+    // 1) 进入定速门槛 loadInput < 0.19；一旦已处于定速静音 (cruiseCalm > 0.25)，
+    //    GPS 微抖 +0.5 km/h (load 20%~25%) 绝不炸开阀门，需真正轻踩 >= 26% 才开阀！
+    // 2) 开阀不再用暴力 0.04s 开关：轻踩 0.22s 线性渐响不吓人，深踩超车 (>45%) 0.09s 凌厉爆发，转滑行 0.45s 柔和过渡！
+    const cruiseExitThreshold = this.cruiseCalm > 0.25 ? 0.26 : 0.19;
+    const isSteadyCruise = speedKmh >= 18 && !overrun && loadInput < cruiseExitThreshold;
     if (isSteadyCruise) {
       this.cruiseTimer += dt;
     } else {
       this.cruiseTimer = 0;
     }
     const targetCalm = this.cruiseTimer > 0.85 ? modeSpec.cruiseCalmMax : 0;
-    const calmTau = targetCalm > this.cruiseCalm ? 1.05 : overrun ? 0.16 : 0.04;
+    const calmTau =
+      targetCalm > this.cruiseCalm
+        ? 1.05
+        : overrun
+          ? 0.45
+          : loadInput > 0.45
+            ? 0.09
+            : 0.22;
     this.cruiseCalm += (targetCalm - this.cruiseCalm) * (1 - Math.exp(-dt / calmTau));
 
     // 定速关阀状态下的极轻微自然风阻呼吸（±16 转、±4% 电平柔波，彻底消除固定车速电子单频死板感）
@@ -1693,8 +1702,8 @@ export class EngineAudio {
       const idleCutMul = 1 - this.idleCalm * 0.72;
       const isI3Ev = p.id === 'bmw-i3-iconic';
       const coastBaseLevel = 1 - this.coastCalm * cls.coastAtten;
-      const coastLevelMul = Math.max(0.32, coastBaseLevel * (1 + flutterSignal) * (1 - liftOffWave * 0.1));
-      const coastCutMul = Math.max(0.45, (1 - this.coastCalm * (isBraking ? 0.46 : 0.40)) * (1 + flutterSignal * 0.8 - liftOffWave * 0.14));
+      const coastLevelMul = Math.max(0.38, coastBaseLevel * (1 + flutterSignal) * (1 - liftOffWave * 0.08));
+      const coastCutMul = Math.max(0.52, (1 - this.coastCalm * (isBraking ? 0.38 : 0.32)) * (1 + flutterSignal * 0.6 - liftOffWave * 0.1));
 
       const baseSampleCutoff = Math.min(
         8800,
@@ -1851,13 +1860,13 @@ export class EngineAudio {
     // 收油时大幅压低卷积混响湿声，让反拖颗粒干脆利落绝不糊成机舱嗡鸣
     this.wetGain?.gain.setTargetAtTime(s.exhaustIR.wet * (1 - this.coastCalm * 0.78), now, 0.03);
 
-    // 3. 给油/收油低通截止（收油保留 60%~72% 饱满沉稳发动机反拖底声，只柔和收暗高频锋芒，彻底杜绝收油静音断层！）
+    // 3. 给油/收油低通截止（收油在 v1.7.1 基础上温和再抬升约 12% 且略放开中频清晰度，听汽水音乐时依然饱满清晰不糊闷！）
     const rpmCurve = Math.pow(rpmNorm, cls.rpmExp);
     const highRevBright = p.soundClass === 'na-highrev' ? 0.85 + 0.45 * rpmCurve : 1.0;
     const idleLevelMul = 1 - this.idleCalm * 0.82;
     const idleCutMul = 1 - this.idleCalm * 0.62;
-    const coastLevelMul = Math.max(0.56, (1 - this.coastCalm * cls.coastAtten) * (1 + flutterSignal * 0.65) * (1 - liftOffWave * 0.06));
-    const coastCutMul = Math.max(0.54, (1 - this.coastCalm * (isBraking ? 0.38 : 0.30)) * (1 + flutterSignal * 0.75 - liftOffWave * 0.10));
+    const coastLevelMul = Math.max(0.64, (1 - this.coastCalm * cls.coastAtten) * (1 + flutterSignal * 0.55) * (1 - liftOffWave * 0.05));
+    const coastCutMul = Math.max(0.62, (1 - this.coastCalm * (isBraking ? 0.30 : 0.22)) * (1 + flutterSignal * 0.6 - liftOffWave * 0.08));
     const cruiseCutAtten = Math.min(0.8, cls.cruiseAtten * 0.96);
     const cruiseBreathAmp = 1 + cruiseBreathWave * 0.04 * this.cruiseCalm;
     const valveCutoffScale = modeSpec.cut * cls.highFreqScale * highRevBright * (1 - this.cruiseCalm * cruiseCutAtten) * idleCutMul * coastCutMul;
