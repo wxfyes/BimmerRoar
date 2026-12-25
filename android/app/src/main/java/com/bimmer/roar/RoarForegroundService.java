@@ -59,6 +59,9 @@ public class RoarForegroundService extends Service implements LocationListener, 
     private boolean hasGravity = false;
 
     private float latestHorizAccel = 0f;
+    private float latestHx = 0f;
+    private float latestHy = 0f;
+    private float latestHz = 0f;
     private float latestYawRate = 0f;
     private long lastMotionPushMs = 0L;
 
@@ -262,11 +265,14 @@ public class RoarForegroundService extends Service implements LocationListener, 
             float az = event.values[2];
             float horiz;
             if (hasGravity) {
-                // 与 iOS CoreMotion 同源数学：减掉沿重力轴的垂直路面颠簸，只留纯水平加速度
+                // 与 iOS CoreMotion 同源数学：减掉沿重力轴的垂直路面颠簸，保留 3D 纯水平加速度向量
                 float vert = ax * gxUnit + ay * gyUnit + az * gzUnit;
                 float hx = ax - vert * gxUnit;
                 float hy = ay - vert * gyUnit;
                 float hz = az - vert * gzUnit;
+                latestHx += (Math.max(-12f, Math.min(12f, hx)) - latestHx) * 0.28f;
+                latestHy += (Math.max(-12f, Math.min(12f, hy)) - latestHy) * 0.28f;
+                latestHz += (Math.max(-12f, Math.min(12f, hz)) - latestHz) * 0.28f;
                 horiz = (float) Math.sqrt(hx * hx + hy * hy + hz * hz);
             } else {
                 horiz = 0f;
@@ -285,9 +291,9 @@ public class RoarForegroundService extends Service implements LocationListener, 
         }
 
         long now = SystemClock.elapsedRealtime();
-        if (now - lastMotionPushMs >= 30L) {
+        if (now - lastMotionPushMs >= 50L) {
             lastMotionPushMs = now;
-            MainActivity.dispatchNativeMotion(latestHorizAccel, latestYawRate);
+            MainActivity.dispatchNativeMotion(latestHorizAccel, latestYawRate, latestHx, latestHy, latestHz);
         }
     }
 

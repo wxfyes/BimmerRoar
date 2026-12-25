@@ -156,8 +156,8 @@ export class VirtualGearbox {
     } else if (signalLost) {
       targetLoad = 0.04;
       overrun = speedMs > 2.5;
-    } else if (speedMs < 0.7 && accel < 0.45) {
-      // 停车等红灯抗 GPS 微小漂移，锁定极低怠速负载
+    } else if (speedMs < 0.35 && accel < 0.35) {
+      // 停车等红灯抗 GPS 微小漂移，锁定极低怠速负载；一旦刚起步 (accel >= 0.35) 立刻脱离怠速响应！
       targetLoad = 0.03;
     } else if (accel <= -0.32 || (this.wasOverrunState && accel < -0.15)) {
       // 迟滞防抖：进入滑行门槛 -0.32（抗巡航 GPS 微抖）；一旦处于滑行，直到 accel >= -0.15 才退出，
@@ -166,7 +166,7 @@ export class VirtualGearbox {
       overrun = speedMs > 0.75;
     } else {
       const cornerMul = isCornering ? 0.8 : 1.0;
-      targetLoad = clamp((0.15 + 0.24 * Math.max(0, accel) * (0.58 + 0.85 * settings.intensity)) * cornerMul, 0.07, 1);
+      targetLoad = clamp((0.15 + 0.28 * Math.max(0, accel) * (0.58 + 0.85 * settings.intensity)) * cornerMul, 0.07, 1);
     }
     this.wasOverrunState = overrun;
 
@@ -377,10 +377,10 @@ export class VirtualGearbox {
       }
     }
 
-    // 4. 回归 v1.4.2 线性精准齿比转速模型（仅 1 档极低速起步保留离合滑磨，彻底消除中高速弹性拉转造成的油门发虚乱蹦）
+    // 4. 线性精准齿比转速模型（1 档 0~16 km/h 起步只要轻踩电门 load > 0.10 立刻拉起转速出声，彻底告别过 6 码才响！）
     let targetRpm = Math.max(p.idleRpm, this.wheelRpmToEngineRpm(speedMs, this.gear));
-    if (!isSmoothEv && !overrun && this.gear === 0 && speedMs < 4.5 && this.load > 0.18) {
-      targetRpm = Math.max(targetRpm, p.idleRpm + this.load * 1300);
+    if (!isSmoothEv && !overrun && this.gear === 0 && speedMs < 4.5 && this.load > 0.1) {
+      targetRpm = Math.max(targetRpm, p.idleRpm + this.load * 1450);
     }
 
     let effectiveLoad = this.load;

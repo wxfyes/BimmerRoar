@@ -282,13 +282,13 @@ public class MainActivity extends BridgeActivity {
         act.evalJs(js);
     }
 
-    public static void dispatchNativeMotion(float horiz, float yaw) {
+    public static void dispatchNativeMotion(float horiz, float yaw, float hx, float hy, float hz) {
         MainActivity act = activeInstance.get();
         if (act == null || !engineRunning) return;
         String js = String.format(
                 Locale.US,
-                "window.__onNativeMotion&&window.__onNativeMotion({horiz:%.3f,yaw:%.3f});",
-                horiz, yaw
+                "window.__onNativeMotion&&window.__onNativeMotion({horiz:%.3f,yaw:%.3f,hx:%.3f,hy:%.3f,hz:%.3f});",
+                horiz, yaw, hx, hy, hz
         );
         act.evalJs(js);
     }

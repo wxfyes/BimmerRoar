@@ -31,6 +31,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     }()
     private var lastMotionPushTime: TimeInterval = 0
     private var smoothHorizAccel: Double = 0
+    private var smoothHx: Double = 0
+    private var smoothHy: Double = 0
+    private var smoothHz: Double = 0
     private var smoothYawRate: Double = 0
     private var bgTickTimer: DispatchSourceTimer?
     private var isInBackground = false
@@ -190,7 +193,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     // MARK: - CarPlay 无线/有线 & 宝马车机音频路由检测
     private func inspectCurrentCarPlayRoute() -> (connected: Bool, portName: String, portType: String, currentOutput: String) {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-        let carKeywords = ["carplay", "bmw", "mini", "idrive", "car ", " car", "car-", "auto", "宝马", "车载", "车机", "benz", "mercedes", "audi", "porsche"]
+        let carKeywords = ["carplay", "bmw", "mini", "idrive", "i3", "my bmw", "car ", " car", "car-", "auto", "宝马", "车载", "车机", "无线", "benz", "mercedes", "audi", "porsche"]
         let nonCarAirPlay = ["homepod", "apple tv", "appletv", "macbook", "imac", "sonos"]
 
         var firstDesc = "扬声器"
@@ -224,6 +227,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
                     return (true, name, pType.rawValue, "\(name) (\(pType.rawValue))")
                 }
             }
+        }
+
+        // 4. CarPlay 屏幕兜底检测：无线 CarPlay 刚握手打开 App 时，音频路由可能慢 1~3 秒切换，但外接 CarPlay 屏幕已就绪
+        let hasCarScreen = UIScreen.screens.count > 1
+        if hasCarScreen {
+            return (true, "CarPlay", "carScreen", firstDesc)
         }
 
         return (false, "", outputs.first?.portType.rawValue ?? "", firstDesc)
@@ -352,9 +361,23 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
             }
             configureCarPlayAudioSession(activate: true)
             checkCarPlayRouteChange(isInitial: true)
-            // 冷启动连 CarPlay 时路由切换可能有 0.5~1.2s 延迟，补查一次确保 100% 命中自动点火
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-                self?.checkCarPlayRouteChange(isInitial: true)
+            // 无线 CarPlay 音频通道握手常比快捷指令打开 App 晚 1~4 秒，多点补查确保 100% 命中自动点火
+            for delay in [1.0, 2.5, 4.5] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self = self else { return }
+                    let st = self.inspectCurrentCarPlayRoute()
+                    if st.connected {
+                        self.isCarPlayConnected = true
+                        self.currentCarPlayPortName = st.portName
+                        self.notifyCarPlayStateToWeb(
+                            connected: true,
+                            portName: st.portName,
+                            portType: st.portType,
+                            currentOutput: st.currentOutput,
+                            isInitial: false
+                        )
+                    }
+                }
             }
 
         case "setAutoCarPlay":
@@ -529,17 +552,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
             let g = m.gravity
             let rr = m.rotationRate
 
-            // 沿重力方向投影剥离上下颠簸（过减速带/坑洼），无论手机横放/竖放/斜插支架都精准提取车辆水平加速度
+            // 沿重力方向投影剥离上下颠簸（过减速带/坑洼），提取 3D 水平加速度向量 (m/s²) 供前端全自动学习车头方向计算带正负号纵向 G 值
             let vert = ua.x * g.x + ua.y * g.y + ua.z * g.z
-            let hx = ua.x - vert * g.x
-            let hy = ua.y - vert * g.y
-            let hz = ua.z - vert * g.z
-            let horizMs2 = sqrt(hx * hx + hy * hy + hz * hz) * 9.80665
+            let hxMs2 = (ua.x - vert * g.x) * 9.80665
+            let hyMs2 = (ua.y - vert * g.y) * 9.80665
+            let hzMs2 = (ua.z - vert * g.z) * 9.80665
+            let horizMs2 = sqrt(hxMs2 * hxMs2 + hyMs2 * hyMs2 + hzMs2 * hzMs2)
 
             // 绕重力垂直轴旋转角速度 = 车辆真实水平转弯 Yaw Rate (rad/s)
             let yawRate = abs(rr.x * g.x + rr.y * g.y + rr.z * g.z)
 
             // 50Hz 低通去抖（起跳灵敏、回落顺滑）
+            let alphaV = 0.28
+            self.smoothHx += (hxMs2 - self.smoothHx) * alphaV
+            self.smoothHy += (hyMs2 - self.smoothHy) * alphaV
+            self.smoothHz += (hzMs2 - self.smoothHz) * alphaV
             let alphaA = horizMs2 > self.smoothHorizAccel ? 0.35 : 0.16
             self.smoothHorizAccel += (horizMs2 - self.smoothHorizAccel) * alphaA
             let alphaY = yawRate > self.smoothYawRate ? 0.40 : 0.20
@@ -550,9 +577,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
             if now - self.lastMotionPushTime >= 0.05 {
                 self.lastMotionPushTime = now
                 let js = String(
-                    format: "window.__onNativeMotion && window.__onNativeMotion({horiz:%.3f,yaw:%.3f});",
+                    format: "window.__onNativeMotion && window.__onNativeMotion({horiz:%.3f,yaw:%.3f,hx:%.3f,hy:%.3f,hz:%.3f});",
                     min(12.0, self.smoothHorizAccel),
-                    min(6.0, self.smoothYawRate)
+                    min(6.0, self.smoothYawRate),
+                    max(-12.0, min(12.0, self.smoothHx)),
+                    max(-12.0, min(12.0, self.smoothHy)),
+                    max(-12.0, min(12.0, self.smoothHz))
                 )
                 self.evalInWebView(js)
             }
@@ -674,6 +704,25 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         NativeRoarEngine.shared.ensureRunningIfActive()
         evalInWebView("window.__bimmerAudioResume && window.__bimmerAudioResume();")
         locationManager.startUpdatingLocation()
+        // 热唤醒场景（App 原本在后台熄火，快捷指令连 CarPlay 后自动打开）：立即+延时补查 CarPlay 路由，确保 100% 自动点火！
+        for delay in [0.15, 1.5, 3.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self else { return }
+                let st = self.inspectCurrentCarPlayRoute()
+                if st.connected {
+                    let newlyConnected = !self.isCarPlayConnected
+                    self.isCarPlayConnected = true
+                    self.currentCarPlayPortName = st.portName
+                    self.notifyCarPlayStateToWeb(
+                        connected: true,
+                        portName: st.portName,
+                        portType: st.portType,
+                        currentOutput: st.currentOutput,
+                        isInitial: !newlyConnected
+                    )
+                }
+            }
+        }
     }
 
     func applicationWillTerminate(_ application: UIApplication) {

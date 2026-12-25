@@ -26,61 +26,61 @@ const SOUND_CLASS_PROFILES: Record<SoundClass, SoundClassCurve> = {
     volScale: 1.0
   },
   'oem-clean': {
-    // 德系原厂纯净（M340i / RS3 / S4 / E53 / Panamera GTS / 高尔夫 R）：定速彻底关阀近乎静音
+    // 德系原厂纯净（M340i / RS3 / S4 / E53 / Panamera GTS / 高尔夫 R）：定速彻底关阀极安静、收油清晰顺滑不哑火
     baseVol: 0.28,
     rpmWeight: 0.34,
     rpmExp: 1.1,
     loadWeight: 0.44,
     cruiseAtten: 0.93,
-    coastAtten: 0.34,
+    coastAtten: 0.22,
     highFreqScale: 0.88,
     subBassScale: 0.85,
     volScale: 0.92
   },
   'turbo-perf': {
-    // 涡轮性能（M4 / M5 / X5 M / M2 / AMG GT / 765LT / 911 Turbo S / GT-R）：定速 -20dB 极轻关阀、踩油 0.05s 秒开阀爆发
+    // 涡轮性能（M4 / M5 / X5 M / M2 / AMG GT / 765LT / 911 Turbo S / GT-R）：定速 -20dB 极轻关阀、收油醇厚清晰
     baseVol: 0.36,
     rpmWeight: 0.36,
     rpmExp: 1.05,
     loadWeight: 0.42,
     cruiseAtten: 0.91,
-    coastAtten: 0.30,
+    coastAtten: 0.20,
     highFreqScale: 1.05,
     subBassScale: 1.05,
     volScale: 1.05
   },
   'na-highrev': {
-    // 自吸高转超跑（M3 E92 / M5 E60 / SVJ / GT3 RS / STO / 458）：定速彻底关阀极轻不嘶吼、拉高转非线性爆发
+    // 自吸高转超跑（M3 E92 / M5 E60 / SVJ / GT3 RS / STO / 458）：定速彻底关阀、收油清晰高转反拖余音
     baseVol: 0.28,
     rpmWeight: 0.52,
     rpmExp: 1.42,
     loadWeight: 0.34,
     cruiseAtten: 0.91,
-    coastAtten: 0.32,
+    coastAtten: 0.22,
     highFreqScale: 1.22,
     subBassScale: 0.72,
     volScale: 1.05
   },
   'muscle-sc': {
-    // 美式机械增压肌肉（地狱猫 Hellcat）：6.2L V8 浑厚主角、巡航深度关阀留极轻温润底吟
+    // 美式机械增压肌肉（地狱猫 Hellcat）：6.2L V8 浑厚主角、巡航深度关阀、收油保留浑厚低鸣
     baseVol: 0.40,
     rpmWeight: 0.34,
     rpmExp: 1.0,
     loadWeight: 0.42,
     cruiseAtten: 0.89,
-    coastAtten: 0.28,
+    coastAtten: 0.18,
     highFreqScale: 0.98,
     subBassScale: 1.15,
     volScale: 1.10
   },
   'fx-special': {
-    // 特殊音效/放炮（GTI 放炮 / 宽体机起飞）：定速彻底退隐静音，踩油瞬间爆发
+    // 特殊音效/放炮（GTI 放炮 / 宽体机起飞）：定速彻底退隐静音，收油保留清晰底声
     baseVol: 0.28,
     rpmWeight: 0.38,
     rpmExp: 1.18,
     loadWeight: 0.48,
     cruiseAtten: 0.95,
-    coastAtten: 0.38,
+    coastAtten: 0.26,
     highFreqScale: 1.08,
     subBassScale: 1.0,
     volScale: 1.0
@@ -1466,21 +1466,17 @@ export class EngineAudio {
     // 松油最初 0.34s 的节气门关闭“呼—沉”泄压感（先微抬呼气再深沉跌落）
     const liftOffWave = this.liftOffTimer > 0 ? Math.sin((this.liftOffTimer / 0.34) * Math.PI) : 0;
 
-    // 全速域智能定速巡航检测：无论 40 km/h 市区匀速还是 80/120 km/h 高速定速，只要稳住车速 > 0.85s 自动平滑关闭主动排气阀门；
-    // 只有真正踩油门加速（loadInput >= 0.26）才 0.055s 秒开阀门！从定速松脚滑行时阀门柔和过渡，绝不反弹跳大声！
-    const isSteadyCruise = speedKmh >= 18 && !overrun && loadInput < 0.26;
+    // 全速域智能定速巡航检测：
+    // 1) 开阀门槛下探至 loadInput >= 0.19（轻踩电门立刻 0.04s 弹开阀门出声，不再闷着等涨 6 码！）
+    // 2) 彻底修复 CSV 实锤的“定速转松油滑行音量跌至 0.02 静音”叠加 Bug：一旦进入 overrun 立刻清零 cruiseTimer 解除 -20dB 叠乘压制！
+    const isSteadyCruise = speedKmh >= 18 && !overrun && loadInput < 0.19;
     if (isSteadyCruise) {
       this.cruiseTimer += dt;
-    } else if (loadInput >= 0.26 || speedKmh < 12) {
+    } else {
       this.cruiseTimer = 0;
     }
-    const targetCalm =
-      this.cruiseTimer > 0.85
-        ? modeSpec.cruiseCalmMax
-        : overrun
-          ? this.cruiseCalm * 0.65
-          : 0;
-    const calmTau = targetCalm > this.cruiseCalm ? 1.05 : loadInput >= 0.26 ? 0.055 : 0.35;
+    const targetCalm = this.cruiseTimer > 0.85 ? modeSpec.cruiseCalmMax : 0;
+    const calmTau = targetCalm > this.cruiseCalm ? 1.05 : overrun ? 0.16 : 0.04;
     this.cruiseCalm += (targetCalm - this.cruiseCalm) * (1 - Math.exp(-dt / calmTau));
 
     // 定速关阀状态下的极轻微自然风阻呼吸（±16 转、±4% 电平柔波，彻底消除固定车速电子单频死板感）
@@ -1860,8 +1856,8 @@ export class EngineAudio {
     const highRevBright = p.soundClass === 'na-highrev' ? 0.85 + 0.45 * rpmCurve : 1.0;
     const idleLevelMul = 1 - this.idleCalm * 0.82;
     const idleCutMul = 1 - this.idleCalm * 0.62;
-    const coastLevelMul = Math.max(0.42, (1 - this.coastCalm * cls.coastAtten) * (1 + flutterSignal * 0.7) * (1 - liftOffWave * 0.08));
-    const coastCutMul = Math.max(0.48, (1 - this.coastCalm * (isBraking ? 0.44 : 0.36)) * (1 + flutterSignal * 0.85 - liftOffWave * 0.14));
+    const coastLevelMul = Math.max(0.56, (1 - this.coastCalm * cls.coastAtten) * (1 + flutterSignal * 0.65) * (1 - liftOffWave * 0.06));
+    const coastCutMul = Math.max(0.54, (1 - this.coastCalm * (isBraking ? 0.38 : 0.30)) * (1 + flutterSignal * 0.75 - liftOffWave * 0.10));
     const cruiseCutAtten = Math.min(0.8, cls.cruiseAtten * 0.96);
     const cruiseBreathAmp = 1 + cruiseBreathWave * 0.04 * this.cruiseCalm;
     const valveCutoffScale = modeSpec.cut * cls.highFreqScale * highRevBright * (1 - this.cruiseCalm * cruiseCutAtten) * idleCutMul * coastCutMul;
