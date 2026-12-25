@@ -166,7 +166,15 @@ export class VirtualGearbox {
       overrun = speedMs > 0.6;
     } else {
       const cornerMul = isCornering ? 0.8 : 1.0;
-      targetLoad = clamp((0.15 + 0.28 * Math.max(0, accel) * (0.58 + 0.85 * settings.intensity)) * cornerMul, 0.07, 1);
+      // 按宝马 i3 (5.6s 破百高扭矩电车) 重新标定轻/中/重电门比例：
+      // 轻油门 (1~3.5 码/秒, 0.3~1.0 m/s²) -> 18%~36%；
+      // 中油门 (4~7.5 码/秒, 1.1~2.1 m/s²) -> 40%~68%；
+      // 重油门/地板油 (8.5~18 码/秒, 2.3~3.6+ m/s²) -> 74%~100%
+      targetLoad = clamp(
+        (0.12 + 0.21 * Math.pow(Math.max(0, accel), 1.06) * (0.62 + 0.76 * settings.intensity)) * cornerMul,
+        0.07,
+        1
+      );
     }
     this.wasOverrunState = overrun;
 

@@ -1400,8 +1400,17 @@ export class EngineAudio {
     const cls = SOUND_CLASS_PROFILES[p.soundClass] ?? SOUND_CLASS_PROFILES['turbo-perf'];
     const isBraking = driveState === 'brake';
     const isLaunch = driveState === 'launch';
-    const launchBoost = isLaunch ? 1.08 : 1.0;
+    const launchBoost = isLaunch ? 1.05 : 1.0;
     const brakeAtten = isBraking ? 0.94 : 1.0;
+
+    // 智能三段油门排气阀（适配 5.6s 破百电车脚感，仅作用于给油态，保持收油与定速静音不动）：
+    // 轻油门 (<36%) 阀门微开温润克制不轰头；中油门 (40%~68%) 浑厚有力；重油门/地板油 (>74%) 阀门全开真正轰鸣！
+    const throttleEffort = Math.max(0, Math.min(1, (loadInput - 0.16) / 0.84));
+    const valveCurve = Math.pow(throttleEffort, 1.35);
+    const activeValveVol =
+      overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic' ? 1.0 : 0.56 + 0.62 * valveCurve;
+    const activeValveCut =
+      overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic' ? 1.0 : 0.74 + 0.38 * valveCurve;
 
     // 四个驾驶模式的真实听感标定（真·主动排气彻底关阀：定速稳住音量直降 -20dB 接近怠速极轻背景声，踩油 0.05s 秒开阀爆发）
     const modeSpec =
@@ -1694,8 +1703,10 @@ export class EngineAudio {
       // 融合 6 档车型性格曲线：原厂车巡航更克制，自吸超跑高转非线性高频爆发
       const rpmCurve = Math.pow(rpmNorm, cls.rpmExp);
       const highRevBright = p.soundClass === 'na-highrev' ? 0.88 + 0.42 * rpmCurve : 1.0;
-      const valveCutoffScale = modeSpec.cut * cls.highFreqScale * highRevBright * (1 - this.cruiseCalm * (cls.cruiseAtten * 0.72));
-      const valveLevelScale = modeSpec.vol * cls.volScale * launchBoost * brakeAtten * (1 - this.cruiseCalm * cls.cruiseAtten);
+      const valveCutoffScale =
+        modeSpec.cut * cls.highFreqScale * highRevBright * activeValveCut * (1 - this.cruiseCalm * (cls.cruiseAtten * 0.72));
+      const valveLevelScale =
+        modeSpec.vol * cls.volScale * launchBoost * brakeAtten * activeValveVol * (1 - this.cruiseCalm * cls.cruiseAtten);
 
       // 真实座舱静止收阀 + 松油滑行瞬时收轻 + 有机排气管反拖“咕噜”呼吸脉动
       const idleLevelMul = 1 - this.idleCalm * 0.82;
@@ -1869,8 +1880,10 @@ export class EngineAudio {
     const coastCutMul = Math.max(0.62, (1 - this.coastCalm * (isBraking ? 0.30 : 0.22)) * (1 + flutterSignal * 0.6 - liftOffWave * 0.08));
     const cruiseCutAtten = Math.min(0.8, cls.cruiseAtten * 0.96);
     const cruiseBreathAmp = 1 + cruiseBreathWave * 0.04 * this.cruiseCalm;
-    const valveCutoffScale = modeSpec.cut * cls.highFreqScale * highRevBright * (1 - this.cruiseCalm * cruiseCutAtten) * idleCutMul * coastCutMul;
-    const valveLevelScale = modeSpec.vol * cls.volScale * launchBoost * brakeAtten * (1 - this.cruiseCalm * cls.cruiseAtten) * cruiseBreathAmp * idleLevelMul * coastLevelMul;
+    const valveCutoffScale =
+      modeSpec.cut * cls.highFreqScale * highRevBright * activeValveCut * (1 - this.cruiseCalm * cruiseCutAtten) * idleCutMul * coastCutMul;
+    const valveLevelScale =
+      modeSpec.vol * cls.volScale * launchBoost * brakeAtten * activeValveVol * (1 - this.cruiseCalm * cls.cruiseAtten) * cruiseBreathAmp * idleLevelMul * coastLevelMul;
     const toneScale = Math.pow(2, cfg.tone * 0.55);
     const [cutMin, cutMax] = s.cutoff;
     const onCutoff = Math.min(
