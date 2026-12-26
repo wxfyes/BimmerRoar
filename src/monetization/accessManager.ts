@@ -29,7 +29,7 @@ export interface AccessState {
   adPassUntil: number; // 激励广告 / 邀请裂变全车通行证截止 (ms)
   popsPassUntil: number; // 回火放炮解锁截止 (ms)
   obdPassUntil: number; // 蓝牙 OBD 解锁截止 (ms)
-  vipType: 'none' | 'week' | 'month' | 'lifetime';
+  vipType: 'none' | 'week' | 'month' | 'quarter' | 'halfyear' | 'year' | 'lifetime';
   vipUntil: number; // 0 表示未开通；lifetime 为 Number.MAX_SAFE_INTEGER
   totalAdsWatched: number;
   adDailyDate?: string; // YYYY-MM-DD
@@ -512,7 +512,15 @@ export async function syncDeviceWithCloud(
 
     const remoteInviteCount = Math.max(state.inviteCount || 0, remote.inviteCount || 0);
     const newInvites = Math.max(0, remoteInviteCount - (state.inviteCount || 0));
-    const vipRank: Record<AccessState['vipType'], number> = { none: 0, week: 1, month: 2, lifetime: 3 };
+    const vipRank: Record<AccessState['vipType'], number> = {
+      none: 0,
+      week: 1,
+      month: 2,
+      quarter: 3,
+      halfyear: 4,
+      year: 5,
+      lifetime: 6
+    };
     const remoteVipType = remote.vipType && vipRank[remote.vipType] !== undefined ? remote.vipType : 'none';
     const nextVipType = vipRank[remoteVipType] > vipRank[state.vipType] ? remoteVipType : state.vipType;
     const nextVipUntil =

@@ -28,5 +28,5 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Local generated card SQL (never commit real redeem codes!)
-server/cards_*.sql
+# Local generated card SQL & ledger (never commit real redeem codes!)
+server/cards_*

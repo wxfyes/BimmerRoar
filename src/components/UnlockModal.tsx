@@ -360,7 +360,7 @@ export const UnlockModal: React.FC<Props> = ({
                 </div>
                 <div className="douyin-contact-id">
                   抖音号：<strong>{douyinId}</strong>
-                  <small>周卡 ¥6 · 月卡 ¥12 · 早鸟永久 ¥39</small>
+                  <small>周卡 ¥6 · 月卡 ¥15 · 季卡 ¥39 · 半年 ¥68 · 年卡 ¥98</small>
                 </div>
               </div>
               <button type="button" className="unlock-chip-btn gold" onClick={() => void handleCopyDouyin()}>
@@ -392,6 +392,10 @@ export const UnlockModal: React.FC<Props> = ({
               </button>
             </div>
           )}
+
+          <div className="unlock-vip-note" style={{ textAlign: 'center', opacity: 0.72 }}>
+            合规提示：本软件仅用于车厢内音响娱乐体验，行车时请严格遵守交通法规，切勿分心或超速驾驶。
+          </div>
         </div>
       </div>
     </div>

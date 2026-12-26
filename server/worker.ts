@@ -198,7 +198,16 @@ export default {
 
         const now = Date.now();
         const ip = getClientIp(request);
-        const vipUntil = card.vip_type === 'lifetime' ? 9007199254740991 : now + card.days * 86400 * 1000;
+
+        // 支持老 VIP 续期叠加天数（例如先买周卡再买年卡，自动在原到期时间上叠加，绝不覆盖亏天数！）
+        const existingDev = await env.DB.prepare('SELECT vip_type, vip_until FROM devices WHERE device_id = ?')
+          .bind(deviceId)
+          .first<{ vip_type: string | null; vip_until: number | null }>();
+        const prevUntil = existingDev?.vip_until ?? 0;
+        const baseTime = prevUntil > now && existingDev?.vip_type !== 'lifetime' ? prevUntil : now;
+        const isAlreadyLifetime = existingDev?.vip_type === 'lifetime';
+        const nextVipType = isAlreadyLifetime || card.vip_type === 'lifetime' ? 'lifetime' : card.vip_type;
+        const vipUntil = nextVipType === 'lifetime' ? 9007199254740991 : baseTime + card.days * 86400 * 1000;
 
         await env.DB.batch([
           env.DB.prepare('UPDATE redeem_cards SET used_by = ?, used_at = ? WHERE code = ? AND (used_by IS NULL OR used_by = ?)')
@@ -207,14 +216,14 @@ export default {
             `INSERT INTO devices (device_id, invite_code, first_seen_at, trial_until, vip_type, vip_until, last_ip, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(device_id) DO UPDATE SET vip_type = excluded.vip_type, vip_until = excluded.vip_until, last_ip = excluded.last_ip, updated_at = excluded.updated_at`
-          ).bind(deviceId, randomCode(), now, now + 48 * 3600000, card.vip_type, vipUntil, ip, now)
+          ).bind(deviceId, randomCode(), now, now + 48 * 3600000, nextVipType, vipUntil, ip, now)
         ]);
 
         return jsonRes({
           ok: true,
-          vipType: card.vip_type,
+          vipType: nextVipType,
           vipUntil,
-          message: card.vip_type === 'lifetime' ? '激活成功！永久免广告 VIP 已生效' : `激活成功！已解锁 ${card.days} 天免广告`
+          message: nextVipType === 'lifetime' ? '激活成功！永久尊享 VIP 已生效' : `激活成功！已到账 ${card.days} 天尊享 VIP 特权`
         });
       } catch {
         return jsonRes({ ok: false, message: '服务暂忙，请稍后重试' }, 500);
