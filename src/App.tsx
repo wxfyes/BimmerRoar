@@ -254,6 +254,17 @@ export const App: React.FC = () => {
     }
   }, [settings]);
 
+  // 弹窗打开时锁定底层页面滚动，避免 iOS WKWebView 背后滚动造成 fixed 弹窗命中偏移
+  useEffect(() => {
+    const anyModal = settingsOpen || pedalSettingsOpen;
+    if (!anyModal) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [settingsOpen, pedalSettingsOpen]);
+
   // 前台恢复 AudioContext（针对 iOS Safari / 切换 App 后自动保活）
   useEffect(() => {
     const onVis = () => {
@@ -668,7 +679,7 @@ export const App: React.FC = () => {
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp = `${pad(nowDate.getMonth() + 1)}${pad(nowDate.getDate())}_${pad(nowDate.getHours())}${pad(nowDate.getMinutes())}`;
     const filename = `BimmerRoar_${preset.id}_${stamp}.csv`;
-    const header = `# BimmerRoar v1.8.0 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.8.1 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
 
     const iosBridge = getNativeIosBridge();

@@ -9,7 +9,7 @@ const config: CapacitorConfig = {
     iosScheme: 'capacitor'
   },
   ios: {
-    contentInset: 'automatic',
+    contentInset: 'never',
     allowsLinkPreview: false,
     preferredContentMode: 'mobile'
   },
