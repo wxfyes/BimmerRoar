@@ -1723,7 +1723,7 @@ export class EngineAudio {
     dt: number,
     driveMode: DriveMode = 'sport',
     driveState: DriveState = 'cruise'
-  ): { bovFired: boolean } {
+  ): { bovFired: boolean; displayRpm?: number } {
     if ((!this.ctx && !this.usingNativeIos) || !this.running) return { bovFired: false };
 
     const now = this.ctx ? this.ctx.currentTime : performance.now() / 1000;
@@ -2018,11 +2018,14 @@ export class EngineAudio {
       if (this.starterCrankTimer > 0) {
         this.starterCrankTimer = Math.max(0, this.starterCrankTimer - dt);
         crankGate = 0.04;
+        rpm = isTractor ? 160 : 240;
+        load = 0;
       } else if (this.starterFlareTimer > 0) {
         this.starterFlareTimer = Math.max(0, this.starterFlareTimer - dt);
-        const flare = Math.sin((this.starterFlareTimer / Math.max(0.2, this.starterDuration)) * Math.PI);
-        rpm = Math.max(rpm, p.idleRpm * (1 + (isTractor ? 0.65 : 1.45) * flare));
-        load = Math.max(load, 0.45 * flare);
+        const progress = 1 - this.starterFlareTimer / Math.max(0.2, this.starterDuration);
+        const flare = progress < 0.2 ? progress / 0.2 : Math.pow(1 - (progress - 0.2) / 0.8, 1.45);
+        rpm = Math.max(rpm, p.idleRpm * (1 + (isTractor ? 0.85 : 1.75) * flare));
+        load = Math.max(load, 0.48 * flare);
       }
 
       const rpmNorm = Math.max(
@@ -2136,7 +2139,7 @@ export class EngineAudio {
         0.04
       );
 
-      return { bovFired };
+      return { bovFired, displayRpm: sampleRpm };
     }
 
     // =========================================================================
@@ -2181,8 +2184,10 @@ export class EngineAudio {
 
     this.lopePhase += dt * 1.65 * Math.PI * 2;
     const idleFactor = Math.max(0, 1 - (rpm - p.idleRpm) / 900);
-    if (idleFactor > 0 && s.lope > 0) {
-      rpm += Math.sin(this.lopePhase) * s.lope * 45 * idleFactor;
+    if (idleFactor > 0 && !crankingMuted) {
+      // 真实发动机怠速自然呼吸微颤（即使原厂平顺车也有 ±12~22 RPM 的活体微动，让仪表指针绝不死板！）
+      const idleBreath = Math.max(0.28, s.lope);
+      rpm += (Math.sin(this.lopePhase) * 0.72 + Math.sin(this.lopePhase * 2.37 + 0.8) * 0.28) * idleBreath * 44 * idleFactor;
     }
     if (this.cruiseCalm > 0.05) {
       rpm += cruiseBreathWave * 16 * this.cruiseCalm;
@@ -2375,7 +2380,7 @@ export class EngineAudio {
         cig: intakeGainVal,
         cp: cfg.popsEnabled
       });
-      return { bovFired };
+      return { bovFired, displayRpm: rpm };
     }
 
     // 6. 进气 / 涡轮 / 机增（收油时立刻静音，地狱猫走真实 2× 猫叫主峰 + 带通共振）
@@ -2396,7 +2401,7 @@ export class EngineAudio {
       this.scGain?.gain.setTargetAtTime(0, now, 0.03);
     }
 
-    return { bovFired };
+    return { bovFired, displayRpm: rpm };
   }
 
   public dispose(): void {

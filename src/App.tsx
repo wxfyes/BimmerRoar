@@ -617,7 +617,7 @@ export const App: React.FC = () => {
         }
       );
 
-      const { bovFired } = audioRef.current.update(
+      const { bovFired, displayRpm } = audioRef.current.update(
         nextSnap.rpm,
         nextSnap.load,
         nextSnap.overrun,
@@ -626,6 +626,9 @@ export const App: React.FC = () => {
         driveModeRef.current,
         nextSnap.driveState
       );
+      if (displayRpm !== undefined) {
+        nextSnap.rpm = displayRpm;
+      }
       if (bovFired) {
         gearboxRef.current.notifyBov();
       }

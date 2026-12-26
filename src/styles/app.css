@@ -354,6 +354,20 @@ body,
   display: block;
 }
 
+/* 桌面/笔记本宽屏限高：确保从顶部栏到全宽拟物仪表盘、点火控制和拟物双踏板 100% 一屏完整露出不被底边截断！ */
+@media (min-width: 900px) and (min-height: 600px) {
+  .gauge-svg {
+    max-height: 295px;
+    margin: 0 auto;
+  }
+  .cluster-card {
+    padding: 10px 14px 10px;
+  }
+  .app-shell {
+    gap: 9px;
+  }
+}
+
 .gauge-track {
   fill: none;
   stroke: rgba(255, 255, 255, 0.08);
