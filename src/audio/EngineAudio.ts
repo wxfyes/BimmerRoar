@@ -2022,8 +2022,8 @@ export class EngineAudio {
         load = 0;
       } else if (this.starterFlareTimer > 0) {
         this.starterFlareTimer = Math.max(0, this.starterFlareTimer - dt);
-        const progress = 1 - this.starterFlareTimer / Math.max(0.2, this.starterDuration);
-        const flare = progress < 0.2 ? progress / 0.2 : Math.pow(1 - (progress - 0.2) / 0.8, 1.45);
+        const progress = Math.max(0, Math.min(1, 1 - this.starterFlareTimer / Math.max(0.2, this.starterDuration)));
+        const flare = progress < 0.2 ? progress / 0.2 : Math.pow(Math.max(0, 1 - (progress - 0.2) / 0.8), 1.45);
         rpm = Math.max(rpm, p.idleRpm * (1 + (isTractor ? 0.85 : 1.75) * flare));
         load = Math.max(load, 0.48 * flare);
       }
@@ -2034,6 +2034,7 @@ export class EngineAudio {
       );
 
       // 涡轮泄压状态机照样生效（给 765LT / 911 Turbo S 增加泄压阀细节）
+      if (!Number.isFinite(this.boost)) this.boost = 0;
       const targetBoost = s.turbo > 0 ? Math.max(0, Math.min(1, load * rpmNorm * 1.35)) : 0;
       const boostTau = targetBoost > this.boost ? 0.52 : 0.18;
       this.boost += (targetBoost - this.boost) * (1 - Math.exp(-dt / boostTau));
@@ -2174,9 +2175,9 @@ export class EngineAudio {
       load = 0;
     } else if (this.starterFlareTimer > 0) {
       this.starterFlareTimer = Math.max(0, this.starterFlareTimer - dt);
-      const progress = 1 - this.starterFlareTimer / Math.max(0.2, this.starterDuration);
+      const progress = Math.max(0, Math.min(1, 1 - this.starterFlareTimer / Math.max(0.2, this.starterDuration)));
       // 真实冷启动点火咆哮包络：前 18% 瞬间猛蹿到 2200~3200 转（拖拉机 1350 转），后 82% 浑厚平滑落回怠速！
-      const flare = progress < 0.18 ? progress / 0.18 : Math.pow(1 - (progress - 0.18) / 0.82, 1.5);
+      const flare = progress < 0.18 ? progress / 0.18 : Math.pow(Math.max(0, 1 - (progress - 0.18) / 0.82), 1.5);
       const flareRatio = p.id === 'tractor-195' ? 1.15 : p.soundClass === 'na-highrev' ? 2.4 : 1.85;
       rpm = Math.max(rpm, p.idleRpm * (1 + flareRatio * flare));
       load = Math.max(load, (p.id === 'tractor-195' ? 0.55 : 0.62) * flare);
@@ -2212,6 +2213,7 @@ export class EngineAudio {
     const attackBoost = this.attackTimer > 0 ? (this.attackTimer / 0.42) * 0.34 : 0;
 
     // 涡轮状态机 + BOV
+    if (!Number.isFinite(this.boost)) this.boost = 0;
     const targetBoost = s.turbo > 0 ? Math.max(0, Math.min(1, load * rpmNorm * 1.35)) : 0;
     const boostTau = targetBoost > this.boost ? 0.52 : 0.18;
     this.boost += (targetBoost - this.boost) * (1 - Math.exp(-dt / boostTau));

@@ -617,20 +617,24 @@ export const App: React.FC = () => {
         }
       );
 
-      const { bovFired, displayRpm } = audioRef.current.update(
-        nextSnap.rpm,
-        nextSnap.load,
-        nextSnap.overrun,
-        nextSnap.speedKmh,
-        dt,
-        driveModeRef.current,
-        nextSnap.driveState
-      );
-      if (displayRpm !== undefined) {
-        nextSnap.rpm = displayRpm;
-      }
-      if (bovFired) {
-        gearboxRef.current.notifyBov();
+      try {
+        const { bovFired, displayRpm } = audioRef.current.update(
+          nextSnap.rpm,
+          nextSnap.load,
+          nextSnap.overrun,
+          nextSnap.speedKmh,
+          dt,
+          driveModeRef.current,
+          nextSnap.driveState
+        );
+        if (displayRpm !== undefined && Number.isFinite(displayRpm)) {
+          nextSnap.rpm = displayRpm;
+        }
+        if (bovFired) {
+          gearboxRef.current.notifyBov();
+        }
+      } catch {
+        // 绝不因单帧音频异常阻断仪表盘实时渲染
       }
 
       // 实车黑匣子 5Hz 录帧（锁屏后台同样持续记录）
@@ -750,7 +754,7 @@ export const App: React.FC = () => {
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp = `${pad(nowDate.getMonth() + 1)}${pad(nowDate.getDate())}_${pad(nowDate.getHours())}${pad(nowDate.getMinutes())}`;
     const filename = `BimmerRoar_${preset.id}_${stamp}.csv`;
-    const header = `# BimmerRoar v1.8.1 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.8.2 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
 
     const iosBridge = getNativeIosBridge();
