@@ -218,7 +218,7 @@ export class SampleEngine {
         this.onStatusChange?.(`正在加载 ${packId.toUpperCase()} 实车原录采样…`);
         // 原生 iOS/Android Capacitor 本地包不附加 query string，彻底避免 WKURLSchemeHandler 路径匹配失败
         const isNative = typeof window !== 'undefined' && window.location.protocol === 'capacitor:';
-        const cacheBust = isNative ? '' : '?v=3';
+        const cacheBust = isNative ? '' : '?v=5';
         const manifestRes = await fetch(`/samples/${packId}/manifest.json${cacheBust}`);
         if (!manifestRes.ok && manifestRes.status !== 0) throw new Error(`HTTP ${manifestRes.status}`);
         const manifest = (await manifestRes.json()) as SampleManifest;
@@ -239,8 +239,9 @@ export class SampleEngine {
       // 若加载过程中用户已切换其他车型，放弃激活
       if (this.loadingId !== packId) return false;
 
-      // 纯电 i3 原厂主频集中在 70~240Hz，放宽至 38Hz 高通保留醇厚低盘；油车保持 78Hz 切掉轰头共振
-      this.highpassNode.frequency.setTargetAtTime(packId === 'i3_iconic' ? 38 : 78, this.ctx.currentTime, 0.03);
+      // 纯电 i3 与 195 拖拉机主频偏低，放宽至 38/45Hz 保留厚实低盘；超跑保持 78Hz 切掉轰头共振
+      const hpHz = packId === 'i3_iconic' ? 38 : packId === 'tractor_195' ? 45 : 78;
+      this.highpassNode.frequency.setTargetAtTime(hpHz, this.ctx.currentTime, 0.03);
       this.mountPackNodes(cached);
       this.activePackId = packId;
       this.ready = true;
@@ -357,11 +358,17 @@ export class SampleEngine {
     let offMix = 0.0;
 
     if (hasOff) {
-      // 开源 off_*.wav 含较多风洞/拉平单调嗡鸣（像飞机噪音），因此全程以真实充满气缸脉冲颗粒的 on_*.wav 为主轨：
-      // 给油时 96% on 轨，收油滑行时保持 85% on 轨（经暗化滤波还原真实引擎收油颗粒感）+ 仅 15% off 轨做极淡底色，
-      // 彻底消灭滑行“飞机降落长鸣”！
-      const targetBlend = overrun ? 0.78 : Math.max(0.86, Math.min(0.98, 0.86 + load * 0.12));
-      this.smoothBlend += (targetBlend - this.smoothBlend) * 0.28;
+      if (this.activePackId === 'tractor_195') {
+        // 195 单缸柴油机给油与收油彻底分明：给油 100% 硬敲缸 on 轨，松油立刻切到 90% 断油空心噗噗 off 轨！
+        const targetBlend = overrun ? 0.14 : 1.0;
+        this.smoothBlend += (targetBlend - this.smoothBlend) * 0.25;
+      } else {
+        // 开源 off_*.wav 含较多风洞/拉平单调嗡鸣（像飞机噪音），因此全程以真实充满气缸脉冲颗粒的 on_*.wav 为主轨：
+        // 给油时 96% on 轨，收油滑行时保持 85% on 轨（经暗化滤波还原真实引擎收油颗粒感）+ 仅 15% off 轨做极淡底色，
+        // 彻底消灭滑行“飞机降落长鸣”！
+        const targetBlend = overrun ? 0.78 : Math.max(0.86, Math.min(0.98, 0.86 + load * 0.12));
+        this.smoothBlend += (targetBlend - this.smoothBlend) * 0.28;
+      }
       onMix = Math.sin((this.smoothBlend * Math.PI) / 2);
       offMix = Math.cos((this.smoothBlend * Math.PI) / 2);
     }

@@ -68,12 +68,17 @@ export class GpsMotionTelemetry implements TelemetryProvider {
   private stillLaunchTimer = 0; // 静止态持续加速确认计时，彻底杜绝口袋动腿/拿手机误轰！
 
   private lastFixTimePerf = 0;
+  private lastFixWallTime = 0;
   private lastFixGpsTime = 0;
   private lastLat: number | null = null;
   private lastLon: number | null = null;
   private lastAccuracy: number | undefined;
   private moving = false;
   private gpsHz = 0;
+  // 自适应采样间隔、抖动与 GPS 上报链路延迟补偿（吸收车机级高精度 GPS 调校）
+  private intervalSec = 1.0;
+  private jitterSec = 0;
+  private compensationSec = 0;
 
   private status = '等待启动定位';
 
@@ -120,9 +125,13 @@ export class GpsMotionTelemetry implements TelemetryProvider {
   public async start(): Promise<void> {
     this.status = '正在获取 GPS 信号…';
     this.lastFixTimePerf = 0;
+    this.lastFixWallTime = 0;
     this.lastFixGpsTime = 0;
     this.lastLat = null;
     this.lastLon = null;
+    this.intervalSec = 1.0;
+    this.jitterSec = 0;
+    this.compensationSec = 0;
     this.usingNativeGps = false;
     this.usingNativeMotion = false;
     this.imuAccelBoost = 0;
@@ -274,12 +283,14 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     timestamp: number
   ): void {
     const nowPerf = performance.now();
+    const nowWall = Date.now();
 
     if (this.lastLat === latitude && this.lastLon === longitude && speed === this.lastSpeed && this.lastFixTimePerf > 0) {
       return;
     }
 
     let dt = this.lastFixTimePerf > 0 ? (nowPerf - this.lastFixTimePerf) / 1000 : 0;
+    const rawPerfDt = dt;
     if (this.lastFixGpsTime > 0 && timestamp > this.lastFixGpsTime) {
       const gpsDt = (timestamp - this.lastFixGpsTime) / 1000;
       if (dt > 0 && gpsDt > 0 && gpsDt / dt < 4 && dt / gpsDt < 4) {
@@ -287,11 +298,13 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       }
     }
 
+    let usedPositionSpeed = false;
     let measuredSpeed: number | null = speed;
     if (measuredSpeed === null && this.lastLat !== null && this.lastLon !== null && dt >= 0.3) {
       const dist = haversineMeters(this.lastLat, this.lastLon, latitude, longitude);
-      const driftFloor = 0.5 * Math.min(accuracy || 20, 30);
+      const driftFloor = Math.min(5.0, Math.max(0.5, 0.25 * Math.min(accuracy || 20, 30)));
       measuredSpeed = dist < driftFloor ? 0 : dist / dt;
+      usedPositionSpeed = true;
     }
     if (measuredSpeed === null) measuredSpeed = 0;
 
@@ -394,9 +407,26 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       }
     }
 
+    // 更新自适应采样节拍、抖动与 GPS 上报链路固有延迟补偿（校验墙钟稳定性后最多前瞻 0.75s）
+    if (rawPerfDt > 0.04 && rawPerfDt < 4.0) {
+      const cadAlpha = Math.max(rawPerfDt < this.intervalSec ? 0.55 : 0, 1 - Math.exp(-rawPerfDt / 1.2));
+      this.jitterSec += (Math.abs(rawPerfDt - this.intervalSec) - this.jitterSec) * cadAlpha;
+      this.intervalSec += (rawPerfDt - this.intervalSec) * cadAlpha;
+
+      const wallDt = this.lastFixWallTime > 0 ? (nowWall - this.lastFixWallTime) / 1000 : rawPerfDt;
+      const clockSteady = Math.abs(wallDt - rawPerfDt) <= 0.15;
+      const reportLag = timestamp > 0 && clockSteady ? (nowWall - timestamp) / 1000 : 0;
+      const validLag = reportLag >= 0 && reportLag <= 0.75 ? reportLag : 0;
+      const midpointLag = usedPositionSpeed ? Math.min(0.45, dt * 0.5) : 0;
+      this.compensationSec = Math.min(0.75, validLag + midpointLag);
+    } else if (this.lastFixTimePerf === 0) {
+      this.compensationSec = 0;
+    }
+
     this.lastSpeed = measuredSpeed;
     this.rawGpsSpeed = measuredSpeed;
     this.lastFixTimePerf = nowPerf;
+    this.lastFixWallTime = nowWall;
     this.lastFixGpsTime = timestamp;
     this.lastLat = latitude;
     this.lastLon = longitude;
@@ -499,15 +529,47 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       this.stillLaunchTimer = 0;
     }
 
-    // 保留 0.95s 完整 1Hz 连续平滑外推（彻底无阶梯跳变），同时加快加速响应 speedTau=0.105s 做到既丝滑又跟脚！
-    const predWindow = Math.min(elapsed, signalLost ? 0 : 0.95);
+    // 自适应外推视界 + 上报链路延迟主动补偿 + 尾部 20% 抛物线软刹车（彻底消除截断台阶）
+    const horizonSec = signalLost
+      ? 0
+      : Math.max(0.45, Math.min(1.65, this.intervalSec * 1.25 + this.jitterSec * 0.5 + this.compensationSec));
+    const effElapsed = signalLost ? 0 : Math.min(elapsed + (this.lastSpeed > 0.5 ? this.compensationSec : 0), horizonSec);
+    let predDeltaSec = effElapsed;
+    if (horizonSec > 0.05) {
+      const fadeStart = horizonSec * 0.8;
+      const fadeLen = horizonSec - fadeStart;
+      if (effElapsed > fadeStart && fadeLen > 0.01) {
+        const over = effElapsed - fadeStart;
+        predDeltaSec = effElapsed - (over * over) / (2 * fadeLen);
+      }
+    }
+
+    // 减速外推预测回摆抑制（防止低速过冲下探到 0）
+    let predDeltaV = effectiveAccel * 0.92 * predDeltaSec;
+    if (predDeltaV < 0 && !signalLost) {
+      const maxDrop = Math.max(0.25, this.lastSpeed * 0.85);
+      predDeltaV = Math.max(-maxDrop, predDeltaV);
+    }
     const predSpeed =
       this.lastSpeed < 0.35 && !imuLaunchActive
         ? 0
-        : Math.max(0, this.lastSpeed + effectiveAccel * 0.92 * predWindow);
+        : Math.max(0, this.lastSpeed + predDeltaV);
 
-    const speedTau = signalLost ? 0.24 : predSpeed > this.smoothSpeed ? 0.105 : 0.115;
-    this.smoothSpeed += (predSpeed - this.smoothSpeed) * (1 - Math.exp(-dt / speedTau));
+    // 高频车机 GPS (>=3.5Hz) 自动缩短平滑时间常数；一阶平滑叠加斜坡追随补偿，去抖同时消除加速拖尾！
+    const isHighHzGps = this.gpsHz >= 3.5;
+    const speedTau = signalLost
+      ? 0.24
+      : isHighHzGps
+        ? 0.065
+        : predSpeed > this.smoothSpeed
+          ? 0.095
+          : 0.11;
+    const expDecay = Math.exp(-dt / speedTau);
+    const rampComp =
+      !signalLost && Math.abs(effectiveAccel) > 0.35 && this.lastSpeed > 0.4
+        ? effectiveAccel * (dt - speedTau * (1 - expDecay)) * 0.65
+        : 0;
+    this.smoothSpeed = Math.max(0, this.smoothSpeed + (predSpeed - this.smoothSpeed) * (1 - expDecay) + rampComp);
 
     return {
       speedMs: this.smoothSpeed,

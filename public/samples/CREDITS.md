@@ -33,3 +33,7 @@ Creative Commons Attribution 3.0 licence (https://creativecommons.org/licenses/b
 
 ## pops (Real Exhaust Pops & Bangs)
 - "BMW M4 GTS with Fi Exhaust - engine and exhaust sound (YouTube bigVKnaP69Q)" by FiExhaust, CC BY 3.0, https://commons.wikimedia.org/wiki/File:BMW_M4_GTS_with_Fi_Exhaust_-_engine_and_exhaust_sound_(YouTube_bigVKnaP69Q).opus (changes: transient exhaust pop/backfire excerpts sliced, high-pass filtered, level-normalized)
+
+## tractor_195 (Real Single-Cylinder Diesel Tractor)
+- "old Eicher tractor.wav" by viertelnachvier, CC BY, https://freesound.org/people/viertelnachvier/sounds/157822/ (changes: single-cylinder ignition crank, idle & full-throttle rev excerpts looped, high-pass filtered, level-normalized)
+- "diesel_pump_stationary_ext.wav" by Anton, CC BY, https://freesound.org/people/Anton/sounds/105291/ (changes: steady single-cylinder diesel mid-RPM on/off loops phase-aligned and level-normalized)

@@ -7,7 +7,6 @@ import {
   Minimize2,
   Moon,
   Navigation,
-  Play,
   Power,
   Settings,
   Volume2,
@@ -19,11 +18,14 @@ import {
   getNativeIosBridge,
   type CarPlayStateEvent
 } from './audio/EngineAudio';
+import { CarCarousel } from './components/CarCarousel';
 import { MClusterGauge } from './components/MClusterGauge';
+import { SimPedals } from './components/SimPedals';
+import { TouchSlider } from './components/TouchSlider';
 import { VirtualGearbox } from './physics/VirtualGearbox';
 import { CAR_PRESETS } from './presets/cars';
 import { BleObdTelemetry } from './telemetry/BleObdTelemetry';
-import { DemoTelemetry } from './telemetry/DemoTelemetry';
+import { DEFAULT_PEDAL_CONFIG, DemoTelemetry, type PedalConfig } from './telemetry/DemoTelemetry';
 import { GpsMotionTelemetry } from './telemetry/GpsMotionTelemetry';
 import type {
   AudioSettings,
@@ -35,18 +37,36 @@ import type {
 } from './types/engine';
 
 const STORAGE_KEY = 'bimmer-roar-state-v3';
+const PEDAL_STORAGE_KEY = 'bimmer-roar-pedal-v1';
+
+function loadSavedPedalConfig(): PedalConfig {
+  try {
+    const raw = localStorage.getItem(PEDAL_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_PEDAL_CONFIG };
+    const parsed = JSON.parse(raw);
+    return {
+      brakeMaxG: typeof parsed.brakeMaxG === 'number' ? Math.max(0, Math.min(2, parsed.brakeMaxG)) : DEFAULT_PEDAL_CONFIG.brakeMaxG,
+      throttleMaxG:
+        typeof parsed.throttleMaxG === 'number' ? Math.max(0, Math.min(2, parsed.throttleMaxG)) : DEFAULT_PEDAL_CONFIG.throttleMaxG,
+      customThrottle: Boolean(parsed.customThrottle)
+    };
+  } catch {
+    return { ...DEFAULT_PEDAL_CONFIG };
+  }
+}
 
 const DEFAULT_SETTINGS: AudioSettings = {
-  volume: 1.0,
-  subBass: 0.2,
-  intensity: 0.78,
+  volume: 1.05,
+  subBass: 0.25,
+  intensity: 0.82,
   tone: 0.15,
   popsEnabled: false,
   speedBoost: true,
   idleMute: false,
   motionFusion: true,
   speedCalib: 0,
-  autoStartOnCarPlay: true
+  autoStartOnCarPlay: true,
+  stereoWidth: true
 };
 
 function loadSavedState(): { carId: string; mode: DriveMode; settings: AudioSettings } {
@@ -90,6 +110,8 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AudioSettings>(saved.settings);
   const [running, setRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pedalSettingsOpen, setPedalSettingsOpen] = useState(false);
+  const [pedalConfig, setPedalConfig] = useState<PedalConfig>(() => loadSavedPedalConfig());
   const [blackoutMode, setBlackoutMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [statusText, setStatusText] = useState('演示模式就绪（点击点火开关体验）');
@@ -105,10 +127,9 @@ export const App: React.FC = () => {
   const [debugRecording, setDebugRecording] = useState(false);
   const [debugCount, setDebugCount] = useState(0);
   const [debugLiveLine, setDebugLiveLine] = useState('等待点火采集实车参数…');
-  const [throttleDown, setThrottleDown] = useState(false);
-  const [brakeDown, setBrakeDown] = useState(false);
+  const [pedalThrottle, setPedalThrottle] = useState(0);
+  const [pedalBrake, setPedalBrake] = useState(0);
   const [cruiseSpeed, setCruiseSpeed] = useState<number | null>(null);
-  const [manualThrottle, setManualThrottle] = useState(0);
 
   // 0-100 加速计时
   const [bestZeroTo100, setBestZeroTo100] = useState<number | null>(null);
@@ -170,14 +191,30 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 持久化配置
+  // 持久化配置（250ms 防抖，防止拖动滑块时在 iOS 上频繁同步写盘引起卡顿）
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ carId, mode: driveMode, settings }));
-    } catch {
-      // 忽略隐私模式存储错误
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ carId, mode: driveMode, settings }));
+      } catch {
+        // 忽略隐私模式存储错误
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [carId, driveMode, settings]);
+
+  // 同步并持久化模拟踏板 G 值力度设置（立即生效 + 250ms 防抖写盘）
+  useEffect(() => {
+    demoRef.current.setPedalConfig(pedalConfig);
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(PEDAL_STORAGE_KEY, JSON.stringify(pedalConfig));
+      } catch {
+        // 忽略隐私模式存储错误
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [pedalConfig]);
 
   // 同步车型、模式、设置到引擎
   const presetNameRef = useRef(preset.name);
@@ -185,6 +222,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     audioRef.current?.setPreset(preset);
     gearboxRef.current?.setPreset(preset);
+    demoRef.current.setTractorMode(preset.id === 'tractor-195');
     if (runningRef.current) {
       try {
         getNativeAndroidBridge()?.startService(preset.name);
@@ -320,10 +358,9 @@ export const App: React.FC = () => {
     demoRef.current.reset();
     gearboxRef.current?.reset();
     setRunning(false);
-    setThrottleDown(false);
-    setBrakeDown(false);
+    setPedalThrottle(0);
+    setPedalBrake(0);
     setCruiseSpeed(null);
-    setManualThrottle(0);
     setLiveZeroTo100(null);
     setSnap({ ...INITIAL_SNAP, rpm: 0, load: 0, accelMs2: 0, speedKmh: 0, driveState: 'idle' });
     runStartPerfRef.current = null;
@@ -437,25 +474,38 @@ export const App: React.FC = () => {
     [startEngine]
   );
 
-  // 键盘油门/刹车支持（桌面测试极其方便）
+  // 键盘油门/刹车与左右切车支持（桌面与车机浏览器操作极度顺手）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        setCarId((cur) => {
+          const idx = CAR_PRESETS.findIndex((c) => c.id === cur);
+          const base = idx >= 0 ? idx : 0;
+          const delta = e.key === 'ArrowRight' ? 1 : -1;
+          return CAR_PRESETS[(base + delta + CAR_PRESETS.length) % CAR_PRESETS.length].id;
+        });
+        return;
+      }
       if (!runningRef.current || sourceType !== 'demo') return;
       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
-        demoRef.current.setThrottle(true);
-        setThrottleDown(true);
+        e.preventDefault();
+        demoRef.current.setThrottleValue(1);
+        setPedalThrottle(1);
       } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
-        demoRef.current.setBrake(true);
-        setBrakeDown(true);
+        e.preventDefault();
+        demoRef.current.setBrakeValue(1);
+        setPedalBrake(1);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
-        demoRef.current.setThrottle(false);
-        setThrottleDown(false);
+        demoRef.current.setThrottleValue(0);
+        setPedalThrottle(0);
       } else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') {
-        demoRef.current.setBrake(false);
-        setBrakeDown(false);
+        demoRef.current.setBrakeValue(0);
+        setPedalBrake(0);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -618,7 +668,7 @@ export const App: React.FC = () => {
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp = `${pad(nowDate.getMonth() + 1)}${pad(nowDate.getDate())}_${pad(nowDate.getHours())}${pad(nowDate.getMinutes())}`;
     const filename = `BimmerRoar_${preset.id}_${stamp}.csv`;
-    const header = `# BimmerRoar v1.7.3 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.8.0 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
 
     const iosBridge = getNativeIosBridge();
@@ -749,7 +799,7 @@ export const App: React.FC = () => {
             <span className="brand-m">///</span>
             <strong>BimmerRoar</strong>
           </div>
-          <span className="brand-sub">宝马 i3 物理建模声浪</span>
+          <span className="brand-sub">物理建模声浪驾驶舱 · 8套真车专属仪表 · Web & App 双端直驱</span>
         </div>
 
         <div className="top-actions">
@@ -903,72 +953,25 @@ export const App: React.FC = () => {
 
             {/* 演示模式专属试车台：踏板 + 定速巡航 + 无级油门滑块 */}
             {sourceType === 'demo' && (
-              <>
-                <div className="pedal-row">
+              <div className="demo-console-bar">
+                <div className="demo-quick-col">
                   <button
                     type="button"
-                    className={`pedal-btn brake ${brakeDown ? 'pressed' : ''}`}
-                    onPointerDown={(e) => {
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      if (!running) void startEngine('demo', false);
-                      demoRef.current.setBrake(true);
-                      setCruiseSpeed(null);
-                      setManualThrottle(0);
-                      setBrakeDown(true);
-                    }}
-                    onPointerUp={() => {
-                      demoRef.current.setBrake(false);
-                      setBrakeDown(false);
-                    }}
-                    onPointerCancel={() => {
-                      demoRef.current.setBrake(false);
-                      setBrakeDown(false);
-                    }}
-                  >
-                    <strong>刹车</strong>
-                    <small>BRAKE · S</small>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="pedal-btn auto-rev"
+                    className="auto-rev-compact"
                     onClick={() => {
                       setCruiseSpeed(null);
-                      setManualThrottle(0);
+                      setPedalThrottle(0);
+                      setPedalBrake(0);
                       void handlePreviewCar(preset);
                     }}
                   >
-                    <Flame size={18} />
-                    <strong>自动拉转</strong>
+                    <Flame size={15} />
+                    <span>自动拉转试听</span>
                     <small>换挡+回火</small>
                   </button>
 
-                  <button
-                    type="button"
-                    className={`pedal-btn throttle ${throttleDown ? 'pressed' : ''}`}
-                    onPointerDown={(e) => {
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      if (!running) void startEngine('demo', false);
-                      demoRef.current.setThrottle(true);
-                      setThrottleDown(true);
-                    }}
-                    onPointerUp={() => {
-                      demoRef.current.setThrottle(false);
-                      setThrottleDown(false);
-                    }}
-                    onPointerCancel={() => {
-                      demoRef.current.setThrottle(false);
-                      setThrottleDown(false);
-                    }}
-                  >
-                    <strong>油门</strong>
-                    <small>GAS · W</small>
-                  </button>
-                </div>
-
-                <div className="bench-panel">
                   <div className="cruise-row">
-                    <span className="bench-label">定速巡航</span>
+                    <span className="bench-label">定速</span>
                     {[40, 80, 120].map((kmh) => (
                       <button
                         key={kmh}
@@ -978,11 +981,10 @@ export const App: React.FC = () => {
                           if (!running) void startEngine('demo', false);
                           const next = cruiseSpeed === kmh ? null : kmh;
                           setCruiseSpeed(next);
-                          setManualThrottle(0);
                           demoRef.current.setCruise(next);
                         }}
                       >
-                        {kmh} km/h
+                        {kmh}
                       </button>
                     ))}
                     {cruiseSpeed !== null && (
@@ -998,73 +1000,38 @@ export const App: React.FC = () => {
                       </button>
                     )}
                   </div>
-
-                  <label className="bench-slider">
-                    <span>无级油门 ({Math.round(manualThrottle * 100)}%)</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.02}
-                      value={manualThrottle}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (v > 0 && !running) void startEngine('demo', false);
-                        setCruiseSpeed(null);
-                        setManualThrottle(v);
-                        demoRef.current.setManualThrottle(v);
-                      }}
-                    />
-                  </label>
+                  <div className="pedal-hint-text">按住或上下滑动踏板无级控制 · 键盘 W / S</div>
                 </div>
-              </>
+
+                <SimPedals
+                  throttle={pedalThrottle}
+                  brake={pedalBrake}
+                  onThrottleChange={(val) => {
+                    if (val > 0.01 && !running) void startEngine('demo', false);
+                    if (val > 0.01) setCruiseSpeed(null);
+                    setPedalThrottle(val);
+                    demoRef.current.setThrottleValue(val);
+                  }}
+                  onBrakeChange={(val) => {
+                    if (val > 0.01 && !running) void startEngine('demo', false);
+                    if (val > 0.01) setCruiseSpeed(null);
+                    setPedalBrake(val);
+                    demoRef.current.setBrakeValue(val);
+                  }}
+                  onOpenSettings={() => setPedalSettingsOpen(true)}
+                />
+              </div>
             )}
           </div>
         </section>
 
-        {/* 车型声浪库 */}
-        <section className="garage-section">
-          <div className="section-head">
-            <h2>旗舰声浪库</h2>
-            <span>1 款原厂实录 + {CAR_PRESETS.length - 1} 款物理引擎</span>
-          </div>
-          <div className="car-grid">
-            {CAR_PRESETS.map((car) => {
-              const selected = car.id === carId;
-              return (
-                <div
-                  key={car.id}
-                  className={`car-card ${selected ? 'selected' : ''} ${car.isRecorded ? 'is-recorded' : ''}`}
-                  style={{ '--car-accent': car.accent } as React.CSSProperties}
-                  onClick={() => setCarId(car.id)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') setCarId(car.id);
-                  }}
-                >
-                  <div className="car-card-top">
-                    <span className={`car-badge ${car.isRecorded ? 'gold' : ''}`}>
-                      {car.isRecorded ? `★ ${car.badge}` : car.badge}
-                    </span>
-                    <button
-                      type="button"
-                      className="preview-chip"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handlePreviewCar(car);
-                      }}
-                    >
-                      <Play size={11} /> 试听
-                    </button>
-                  </div>
-                  <div className="car-name">{car.name}</div>
-                  <div className="car-sub">{car.subtitle}</div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+        {/* 横向图片卡片滑动声浪车库 */}
+        <CarCarousel
+          cars={CAR_PRESETS}
+          selectedId={carId}
+          onSelect={setCarId}
+          onPreview={(car) => void handlePreviewCar(car)}
+        />
       </main>
 
       {/* 调音与传感器设置弹窗 */}
@@ -1082,80 +1049,80 @@ export const App: React.FC = () => {
             </div>
 
             <div className="modal-body">
-              <label className="slider-field">
+              <div className="slider-field">
                 <div className="field-row">
                   <span>主音量（开汽水音乐时可拉至 140%~200%）</span>
                   <strong>{Math.round(settings.volume * 100)}%</strong>
                 </div>
-                <input
-                  type="range"
+                <TouchSlider
+                  ariaLabel="主音量"
                   min={0}
                   max={2}
                   step={0.05}
                   value={settings.volume}
-                  onChange={(e) => setSettings((s) => ({ ...s, volume: Number(e.target.value) }))}
+                  onChange={(v) => setSettings((s) => ({ ...s, volume: v }))}
                 />
-              </label>
+              </div>
 
-              <label className="slider-field">
+              <div className="slider-field">
                 <div className="field-row">
                   <span>低音炮重低音（宝马座椅低频浑厚度）</span>
                   <strong>{Math.round(settings.subBass * 100)}%</strong>
                 </div>
-                <input
-                  type="range"
+                <TouchSlider
+                  ariaLabel="低音炮重低音"
                   min={0}
                   max={1}
                   step={0.05}
                   value={settings.subBass}
-                  onChange={(e) => setSettings((s) => ({ ...s, subBass: Number(e.target.value) }))}
+                  onChange={(v) => setSettings((s) => ({ ...s, subBass: v }))}
                 />
-              </label>
+              </div>
 
-              <label className="slider-field">
+              <div className="slider-field">
                 <div className="field-row">
                   <span>声浪激烈程度（油门敏锐度 & 回火密度）</span>
                   <strong>{Math.round(settings.intensity * 100)}%</strong>
                 </div>
-                <input
-                  type="range"
+                <TouchSlider
+                  ariaLabel="声浪激烈程度"
                   min={0}
                   max={1}
                   step={0.05}
                   value={settings.intensity}
-                  onChange={(e) => setSettings((s) => ({ ...s, intensity: Number(e.target.value) }))}
+                  onChange={(v) => setSettings((s) => ({ ...s, intensity: v }))}
                 />
-              </label>
+              </div>
 
-              <label className="slider-field">
+              <div className="slider-field">
                 <div className="field-row">
                   <span>音色风格（低沉浑厚 ↔ 高亢明亮）</span>
                   <strong>{settings.tone > 0 ? `+${settings.tone.toFixed(1)}` : settings.tone.toFixed(1)}</strong>
                 </div>
-                <input
-                  type="range"
+                <TouchSlider
+                  ariaLabel="音色风格"
                   min={-1}
                   max={1}
                   step={0.1}
                   value={settings.tone}
-                  onChange={(e) => setSettings((s) => ({ ...s, tone: Number(e.target.value) }))}
+                  onChange={(v) => setSettings((s) => ({ ...s, tone: v }))}
                 />
-              </label>
+              </div>
 
-              <label className="slider-field">
+              <div className="slider-field">
                 <div className="field-row">
                   <span>GPS 车速微调校准</span>
                   <strong>{Math.round(settings.speedCalib * 100)}%</strong>
                 </div>
-                <input
-                  type="range"
+                <TouchSlider
+                  ariaLabel="GPS 车速微调校准"
                   min={-0.1}
                   max={0.1}
                   step={0.01}
                   value={settings.speedCalib}
-                  onChange={(e) => setSettings((s) => ({ ...s, speedCalib: Number(e.target.value) }))}
+                  onChange={(v) => setSettings((s) => ({ ...s, speedCalib: v }))}
                 />
-              </label>
+              </div>
 
               <div className="toggle-list">
                 <label className="toggle-item">
@@ -1172,8 +1139,20 @@ export const App: React.FC = () => {
 
                 <label className="toggle-item">
                   <div>
+                    <strong>座舱立体声声场宽化（推荐）</strong>
+                    <small>320Hz 以上微延迟立体扩散，低频保单声道不抵消低音炮</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.stereoWidth !== false}
+                    onChange={(e) => setSettings((s) => ({ ...s, stereoWidth: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="toggle-item">
+                  <div>
                     <strong>随车速自动加音量</strong>
-                    <small>30 km/h 以上随车速最高补偿 +5 dB 对抗胎噪</small>
+                    <small>30 km/h 以上随车速最高补偿 +6 dB 对抗胎噪，收油保留反拖质感</small>
                   </div>
                   <input
                     type="checkbox"
@@ -1244,6 +1223,85 @@ export const App: React.FC = () => {
                     }}
                   />
                 </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 模拟踏板力度设置弹窗（可独立调刹车 G 值 & 油门最大加速度 G 值） */}
+      {pedalSettingsOpen && (
+        <div className="modal-backdrop" onClick={() => setPedalSettingsOpen(false)}>
+          <div className="modal-sheet pedal-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">
+                <h3 className="pedal-modal-title">模拟踏板设置</h3>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setPedalSettingsOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="modal-body">
+              <div className="slider-field pedal-slider-gold">
+                <div className="field-row">
+                  <span className="pedal-field-name">刹车力度</span>
+                  <strong className="pedal-g-readout">{pedalConfig.brakeMaxG.toFixed(2)} G</strong>
+                </div>
+                <TouchSlider
+                  ariaLabel="刹车力度"
+                  min={0}
+                  max={2}
+                  step={0.01}
+                  value={pedalConfig.brakeMaxG}
+                  onChange={(v) => setPedalConfig((c) => ({ ...c, brakeMaxG: v }))}
+                />
+                <div className="pedal-scale-row">
+                  <span>0 G</span>
+                  <span>1 G</span>
+                  <span>2 G</span>
+                </div>
+                <p className="pedal-field-desc">满行程的模拟制动力；0 G 不施加踏板制动。</p>
+              </div>
+
+              <div className="slider-field pedal-slider-gold">
+                <div className="field-row">
+                  <span className="pedal-field-name">油门最大加速度</span>
+                  <strong className="pedal-g-readout">
+                    {(pedalConfig.customThrottle ? pedalConfig.throttleMaxG : preset.id === 'tractor-195' ? 0.3 : pedalConfig.throttleMaxG).toFixed(2)}{' '}
+                    G
+                  </strong>
+                </div>
+                <TouchSlider
+                  ariaLabel="油门最大加速度"
+                  min={0}
+                  max={2}
+                  step={0.01}
+                  value={pedalConfig.customThrottle ? pedalConfig.throttleMaxG : preset.id === 'tractor-195' ? 0.3 : pedalConfig.throttleMaxG}
+                  onChange={(v) => setPedalConfig((c) => ({ ...c, throttleMaxG: v, customThrottle: true }))}
+                />
+                <div className="pedal-scale-row">
+                  <span>0 G</span>
+                  <span>1 G</span>
+                  <span>2 G</span>
+                </div>
+                <p className="pedal-field-desc">满油门的最大推进加速度，随车速自然衰减；0 G 不提供推进力。</p>
+              </div>
+
+              <div className="pedal-modal-footer">
+                <p className="pedal-field-note">
+                  拖动立即生效，调整后对所有车型通用。保留滑行阻力及刹车优先规则；不改变真实 GPS 数据。
+                </p>
+                <div className="pedal-footer-row">
+                  <span className="pedal-saved-tip">设置自动保存在本机浏览器 / App。</span>
+                  <button
+                    type="button"
+                    className="pedal-reset-btn"
+                    onClick={() => setPedalConfig({ ...DEFAULT_PEDAL_CONFIG })}
+                  >
+                    恢复默认
+                  </button>
+                </div>
               </div>
             </div>
           </div>

@@ -4,6 +4,18 @@ export type TelemetrySourceType = 'demo' | 'gps' | 'obd';
 
 export type EngineKind = 'combustion' | 'ev-jet';
 
+export type CarGroup = 'bmw' | 'euro' | 'supercar' | 'special';
+
+export type GaugeTheme =
+  | 'bmw-i3'
+  | 'bmw-m'
+  | 'porsche'
+  | 'supercar'
+  | 'gtr-nismo'
+  | 'hellcat-amg'
+  | 'jet-hud'
+  | 'tractor-195';
+
 /**
  * 6 档车型声音性格分类（不同性格采用独立的音量曲线、巡航收阀、高转高频展开与换挡冲击策略）
  */
@@ -13,7 +25,7 @@ export type SoundClass =
   | 'turbo-perf' // 涡轮性能车（中低转厚重、换挡冲击明显、泄压突出）
   | 'na-highrev' // 自吸高转超跑（低转收敛、4500+转非线性爆发、高频机械感强）
   | 'muscle-sc' // 机械增压肌肉车（地狱猫：重低频+双螺杆猫叫+防过载）
-  | 'fx-special'; // 特殊音效/放炮（GTI放炮、宽体机起飞：巡航退隐、瞬时触发）
+  | 'fx-special'; // 特殊音效/放炮（GTI放炮、宽体机起飞、195拖拉机）
 
 export type DriveState =
   | 'idle'
@@ -28,6 +40,8 @@ export type DriveState =
 export interface PulseConfig {
   gains: number[];
   offsets: number[];
+  /** 左右气缸排分配（0=左排，1=右排），模拟 V8/V10/H6 真实双排交错排气 */
+  banks?: number[];
   roughness: number;
   width?: number;
   maxTau?: number;
@@ -36,6 +50,8 @@ export interface PulseConfig {
   pipes: [number, number][]; // [排气管长度(m), 反馈系数]
   direct?: number;
   mech?: number;
+  /** 单缸柴油敲缸清脆爆震系数（0~1，专供 195 柴油拖拉机） */
+  dieselKnock?: number;
 }
 
 export interface EvJetProfile {
@@ -77,6 +93,9 @@ export interface CarPreset {
   subtitle: string;
   badge: string;
   accent: string;
+  group: CarGroup;
+  gaugeTheme: GaugeTheme;
+  image: string;
   kind: EngineKind;
   soundClass: SoundClass;
   /** 对应 /samples/<samplePackId>/manifest.json 的真车多转速层实录采样包 */
@@ -92,7 +111,7 @@ export interface CarPreset {
 }
 
 export interface AudioSettings {
-  volume: number; // 0 ~ 1
+  volume: number; // 0 ~ 2
   subBass: number; // 0 ~ 1 车载低音炮重低音增强
   intensity: number; // 0 ~ 1
   tone: number; // -1 (低沉) ~ +1 (明亮)
@@ -102,6 +121,7 @@ export interface AudioSettings {
   motionFusion: boolean; // GPS + 手机加速度计融合提速
   speedCalib: number; // -0.1 ~ +0.1
   autoStartOnCarPlay: boolean; // 连上 CarPlay 自动点火驾驶，断开自动熄火
+  stereoWidth?: boolean; // 320Hz 以上座舱立体声微宽化（低频保持单声道）
 }
 
 export interface TelemetrySample {

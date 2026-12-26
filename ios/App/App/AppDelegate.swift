@@ -443,6 +443,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
                 spec.cylinders = asInt(comb["cylinders"], 6)
                 if let g = comb["gains"] as? [NSNumber] { spec.gains = g.map { $0.floatValue } }
                 if let o = comb["offsets"] as? [NSNumber] { spec.offsets = o.map { $0.floatValue } }
+                if let b = comb["banks"] as? [NSNumber] { spec.banks = b.map { $0.intValue } }
                 spec.roughness = Float(asDouble(comb["roughness"], 0.24))
                 spec.width = Float(asDouble(comb["width"], 1.15))
                 spec.maxTau = Float(asDouble(comb["maxTau"], 0.019))
@@ -450,6 +451,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
                 spec.crackle = Float(asDouble(comb["crackle"], 0.5))
                 spec.direct = Float(asDouble(comb["direct"], 0.44))
                 spec.mech = Float(asDouble(comb["mech"], 0.05))
+                spec.dieselKnock = Float(asDouble(comb["dieselKnock"], 0.0))
                 spec.pipeLen1 = Float(asDouble(comb["pipeLen1"], 2.2))
                 spec.pipeFb1 = Float(asDouble(comb["pipeFb1"], 0.52))
                 spec.pipeLen2 = Float(asDouble(comb["pipeLen2"], 1.25))
@@ -520,7 +522,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
 
         case "starter":
             let cyl = asInt(body["cylinders"], 6)
-            NativeRoarEngine.shared.playStarter(cylinders: cyl)
+            let isTractor = asBool(body["isTractor"], false)
+            let gearOrder = asDouble(body["gearOrder"], 43.0)
+            let motorRpm = asDouble(body["motorRpm"], 215.0)
+            NativeRoarEngine.shared.playStarter(cylinders: cyl, isTractor: isTractor, gearOrder: gearOrder, motorRpm: motorRpm)
 
         case "evChime":
             NativeRoarEngine.shared.playEvBootChime()

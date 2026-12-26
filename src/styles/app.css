@@ -151,16 +151,9 @@ body,
 }
 
 .cockpit-grid {
-  display: grid;
-  grid-template-columns: 1fr;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
-}
-
-@media (min-width: 860px) {
-  .cockpit-grid {
-    grid-template-columns: 1.05fr 0.95fr;
-    align-items: start;
-  }
 }
 
 .cockpit-primary {
@@ -250,11 +243,109 @@ body,
   color: #2ce8a2;
 }
 
+.gauge-stage {
+  position: relative;
+  width: 100%;
+  margin: 6px auto 4px;
+}
+
 .gauge-wrap {
   position: relative;
   width: 100%;
-  max-width: 340px;
+  max-width: 100%;
   margin: 0 auto;
+}
+
+/* 6 套专属仪表盘风格徽章与视觉细节 */
+.theme-chip {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--accent);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.theme-chip.theme-porsche {
+  background: rgba(234, 179, 8, 0.16);
+  color: #facc15;
+  border-color: rgba(234, 179, 8, 0.45);
+}
+
+.theme-chip.theme-supercar {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ff6b6b;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.theme-chip.theme-jet-hud {
+  background: rgba(14, 165, 233, 0.16);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.theme-chip.theme-tractor-195 {
+  background: rgba(217, 119, 6, 0.22);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.cluster-theme-porsche {
+  background: radial-gradient(circle at 50% 25%, #1d1a11 0%, #0a0b0f 75%);
+  border-color: rgba(234, 179, 8, 0.25);
+}
+
+.cluster-theme-jet-hud {
+  background: radial-gradient(circle at 50% 20%, #071d29 0%, #04090e 80%);
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+.cluster-theme-tractor-195 {
+  background: linear-gradient(180deg, #1b1711 0%, #0d0b08 100%);
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+@keyframes tractorShakeIdle {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(0.7px, -0.7px); }
+  50% { transform: translate(-0.7px, 0.7px); }
+  75% { transform: translate(0.6px, 0.4px); }
+}
+
+@keyframes tractorShakeHard {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(1.4px, -1.2px); }
+  50% { transform: translate(-1.4px, 1.1px); }
+  75% { transform: translate(1.1px, 0.9px); }
+}
+
+.tractor-shake-idle {
+  animation: tractorShakeIdle 0.16s infinite linear;
+}
+
+.tractor-shake-hard {
+  animation: tractorShakeHard 0.085s infinite linear;
+}
+
+@keyframes smokePuff {
+  0% { transform: translate(0, 0) scale(0.75); opacity: 0.9; }
+  100% { transform: translate(10px, -22px) scale(1.75); opacity: 0; }
+}
+
+.smoke-puff {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: smokePuff 1.05s infinite ease-out;
+}
+
+.smoke-puff.puff-2 {
+  animation-delay: 0.35s;
+}
+
+.smoke-puff.puff-3 {
+  animation-delay: 0.7s;
 }
 
 .gauge-svg {
@@ -657,28 +748,381 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-.bench-slider input[type='range'] {
+.bench-slider .touch-slider {
   flex: 1;
-  accent-color: var(--m-cyan);
 }
 
-/* 车型声浪库 */
-.garage-section {
+/* iOS / Android 高灵敏自定义触控滑块（44px 触摸热区 + touch-action: none 杜绝滚动抢手势） */
+.touch-slider {
+  position: relative;
+  width: 100%;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  touch-action: none;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+}
+
+.touch-slider-rail {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.touch-slider-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--m-cyan), var(--m-blue));
+}
+
+.touch-slider-thumb {
+  position: absolute;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #dbeafe 65%, #93c5fd 100%);
+  border: 2px solid var(--m-cyan);
+  box-shadow: 0 2px 10px rgba(0, 168, 255, 0.55), 0 2px 6px rgba(0, 0, 0, 0.65);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  pointer-events: none;
+}
+
+.touch-slider.dragging .touch-slider-thumb {
+  transform: translate(-50%, -50%) scale(1.18);
+  box-shadow: 0 0 0 6px rgba(0, 168, 255, 0.22), 0 3px 14px rgba(0, 168, 255, 0.8);
+}
+
+/* 紧凑拟物铝合金模拟踏板控制台（省空间、上下滑无级控行程） */
+.demo-console-bar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(14, 19, 29, 0.9) 0%, rgba(9, 12, 19, 0.94) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.demo-quick-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.auto-rev-compact {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 145, 36, 0.42);
+  background: linear-gradient(135deg, rgba(255, 145, 36, 0.16), rgba(255, 84, 36, 0.12));
+  color: #ffc584;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.auto-rev-compact:active {
+  transform: scale(0.97);
+}
+
+.auto-rev-compact small {
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.78;
+}
+
+.pedal-hint-text {
+  font-size: 11px;
+  color: rgba(139, 151, 173, 0.78);
+  line-height: 1.3;
+}
+
+.sim-pedals-box {
+  flex-shrink: 0;
+  width: 146px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sim-pedals-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sim-pedals-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #cdd6e5;
+  letter-spacing: 0.3px;
+}
+
+.sim-pedals-gear {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #9aa7bd;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.sim-pedals-gear:hover,
+.sim-pedals-gear:active {
+  color: #f4c95d;
+  border-color: rgba(244, 201, 93, 0.55);
+  background: rgba(244, 201, 93, 0.12);
+}
+
+.sim-pedals-stage {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.pedal-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.pedal-pct {
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #e6edf8;
+  line-height: 1;
+  min-height: 14px;
+}
+
+.pedal-pct.gas {
+  color: #38bdf8;
+}
+
+.pedal-pct.brake {
+  color: #ff4d6a;
+}
+
+.metal-pedal {
+  position: relative;
+  border-radius: 7px;
+  padding: 5px;
+  background: linear-gradient(155deg, #b8c2cf 0%, #7d8796 48%, #9aa4b2 100%);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 5px 12px rgba(0, 0, 0, 0.65), inset 0 1px 1px rgba(255, 255, 255, 0.55);
+  overflow: hidden;
+  touch-action: none;
+  cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+.metal-brake {
+  width: 72px;
+  height: 50px;
+}
+
+.metal-gas {
+  width: 44px;
+  height: 82px;
+}
+
+.metal-pedal.active {
+  transform: perspective(160px) rotateX(calc(var(--pedal-depth, 0) * 14deg)) scale(0.96);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.75), inset 0 1px 2px rgba(255, 255, 255, 0.3);
+}
+
+.pedal-glow {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  transition: height 0.05s linear;
+}
+
+.brake-glow {
+  background: linear-gradient(0deg, rgba(255, 42, 75, 0.78), rgba(255, 42, 75, 0.2));
+}
+
+.gas-glow {
+  background: linear-gradient(0deg, rgba(0, 174, 255, 0.8), rgba(56, 189, 248, 0.2));
+}
+
+.pedal-ribs {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.pedal-ribs span {
+  display: block;
+  width: 100%;
+  flex: 1;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #1b2029 0%, #2b323e 100%);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.8);
+}
+
+/* 模拟踏板 G 值力度设置弹窗（金色拟物风格） */
+.pedal-modal {
+  background: #14161a;
+  border-color: rgba(244, 201, 93, 0.22);
+}
+
+.pedal-modal-title {
+  color: #f4c95d;
+  font-weight: 800;
+}
+
+.pedal-field-name {
+  color: #f0f4fa;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pedal-g-readout {
+  color: #f4c95d !important;
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.pedal-slider-gold .touch-slider-fill {
+  background: linear-gradient(90deg, #d9a73a, #f7ce68);
+}
+
+.pedal-slider-gold .touch-slider-thumb {
+  background: radial-gradient(circle at 35% 30%, #fff7db 0%, #f5c85c 65%, #c99223 100%);
+  border-color: #f5c85c;
+  box-shadow: 0 2px 10px rgba(245, 200, 92, 0.55), 0 2px 5px rgba(0, 0, 0, 0.65);
+}
+
+.pedal-scale-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #7c8594;
+  margin-top: -6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pedal-field-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #9ba4b4;
+  line-height: 1.45;
+}
+
+.pedal-modal-footer {
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
+.pedal-field-note {
+  margin: 0;
+  font-size: 12px;
+  color: #8f98a8;
+  line-height: 1.5;
+}
+
+.pedal-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pedal-saved-tip {
+  font-size: 12px;
+  color: #e6ba55;
+}
+
+.pedal-reset-btn {
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(244, 201, 93, 0.35);
+  background: rgba(244, 201, 93, 0.1);
+  color: #f4c95d;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pedal-reset-btn:active {
+  transform: scale(0.96);
+}
+
+/* 横向图片卡片滑动声浪车库 */
+.garage-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 14px 16px;
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(16, 22, 34, 0.9) 0%, rgba(9, 12, 20, 0.95) 100%);
+  border: 1px solid var(--border);
+}
+
+.garage-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (min-width: 720px) {
+  .garage-header {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
 .section-head {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
+  gap: 10px;
   padding: 0 2px;
 }
 
 .section-head h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
+  letter-spacing: 0.3px;
 }
 
 .section-head span {
@@ -686,82 +1130,245 @@ body,
   color: var(--muted);
 }
 
-.car-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 9px;
-}
-
-.car-card {
-  border-radius: 15px;
-  padding: 12px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  cursor: pointer;
+.garage-tabs {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 6px;
-  transition: border-color 0.15s ease, transform 0.12s ease;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
 }
 
-.car-card.selected {
+.garage-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.garage-tab {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.garage-tab small {
+  font-size: 10px;
+  opacity: 0.72;
+}
+
+.garage-tab.active {
+  background: linear-gradient(135deg, rgba(0, 168, 255, 0.24), rgba(44, 90, 255, 0.24));
+  border-color: rgba(0, 168, 255, 0.65);
+  color: #ffffff;
+}
+
+.carousel-shell {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.car-carousel-track {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  padding: 6px 4px 10px;
+  width: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+.car-carousel-track::-webkit-scrollbar {
+  height: 5px;
+}
+
+.car-carousel-track::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+
+.car-slide-card {
+  flex: 0 0 256px;
+  scroll-snap-align: center;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.1);
+  background: #0b0f18;
+  cursor: pointer;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+  opacity: 0.82;
+}
+
+@media (min-width: 720px) {
+  .car-slide-card {
+    flex: 0 0 288px;
+  }
+}
+
+.car-slide-card:hover {
+  opacity: 0.96;
+  transform: translateY(-2px);
+}
+
+.car-slide-card.selected {
+  opacity: 1;
+  transform: scale(1.02);
   border-color: var(--car-accent);
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.04), var(--surface));
-  box-shadow: 0 0 0 1px var(--car-accent) inset;
+  box-shadow: 0 0 0 1px var(--car-accent), 0 12px 28px rgba(0, 0, 0, 0.55), 0 0 24px color-mix(in srgb, var(--car-accent) 32%, transparent);
 }
 
-.car-card:active {
-  transform: scale(0.98);
+.car-slide-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: radial-gradient(circle at 50% 45%, #1d2638 0%, #090c14 75%);
+  overflow: hidden;
 }
 
-.car-card-top {
+.car-slide-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.35s ease;
+}
+
+.car-slide-card.selected .car-slide-media img {
+  transform: scale(1.04);
+}
+
+.car-slide-vignette {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 9, 15, 0.52) 0%,
+    rgba(6, 9, 15, 0.04) 38%,
+    rgba(6, 9, 15, 0.25) 60%,
+    rgba(6, 9, 15, 0.94) 100%
+  );
+  pointer-events: none;
+}
+
+.car-slide-top {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  right: 9px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 6px;
+  z-index: 2;
+}
+
+.car-slide-caption {
+  position: absolute;
+  left: 11px;
+  right: 11px;
+  bottom: 9px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .car-badge {
   font-size: 10px;
   font-weight: 700;
   color: var(--car-accent);
-  background: rgba(255, 255, 255, 0.06);
-  padding: 2px 6px;
-  border-radius: 6px;
+  background: rgba(8, 12, 20, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 3px 7px;
+  border-radius: 7px;
 }
 
 .car-badge.gold {
-  background: rgba(255, 176, 32, 0.16);
-  border: 1px solid rgba(255, 176, 32, 0.36);
+  background: rgba(34, 24, 6, 0.78);
+  border: 1px solid rgba(255, 196, 61, 0.55);
   color: #ffd166;
-}
-
-.car-card.is-recorded {
-  background: linear-gradient(155deg, rgba(255, 176, 32, 0.05), var(--surface) 58%);
 }
 
 .preview-chip {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 3px 8px;
+  padding: 4px 9px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(8, 12, 20, 0.72);
+  backdrop-filter: blur(8px);
+  color: #ffffff;
   font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
+}
+
+.preview-chip:hover {
+  background: rgba(0, 168, 255, 0.32);
+  border-color: rgba(0, 168, 255, 0.7);
 }
 
 .car-name {
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 800;
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
 }
 
 .car-sub {
   font-size: 11px;
-  line-height: 1.35;
-  color: var(--muted);
+  line-height: 1.3;
+  color: rgba(218, 227, 242, 0.8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.carousel-nav {
+  display: none;
+}
+
+@media (min-width: 720px) {
+  .carousel-nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 5;
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(10, 14, 24, 0.82);
+    backdrop-filter: blur(8px);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  }
+  .carousel-nav.prev {
+    left: -6px;
+  }
+  .carousel-nav.next {
+    right: -6px;
+  }
+  .carousel-nav:hover {
+    border-color: var(--m-cyan);
+    background: rgba(0, 168, 255, 0.28);
+  }
 }
 
 /* 设置抽屉 */
@@ -787,6 +1394,8 @@ body,
   max-width: 520px;
   max-height: 86vh;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   border-radius: 22px 22px 0 0;
   background: #121826;
   border: 1px solid var(--border);
@@ -826,7 +1435,7 @@ body,
 .slider-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   font-size: 13px;
 }
 
@@ -838,11 +1447,7 @@ body,
 
 .field-row strong {
   color: var(--text);
-}
-
-.slider-field input[type='range'] {
-  width: 100%;
-  accent-color: var(--m-cyan);
+  font-variant-numeric: tabular-nums;
 }
 
 .toggle-list {
@@ -858,9 +1463,10 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.03);
+  cursor: pointer;
 }
 
 .toggle-item strong {
@@ -873,10 +1479,41 @@ body,
   font-size: 11px;
 }
 
+/* iOS 风格大热区胶囊开关，告别难点的 20px 原生小方框 */
 .toggle-item input[type='checkbox'] {
-  width: 20px;
-  height: 20px;
-  accent-color: var(--m-cyan);
+  appearance: none;
+  -webkit-appearance: none;
+  flex-shrink: 0;
+  position: relative;
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.toggle-item input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.45);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toggle-item input[type='checkbox']:checked {
+  background: linear-gradient(90deg, var(--m-cyan), var(--m-blue));
+  border-color: rgba(0, 168, 255, 0.7);
+}
+
+.toggle-item input[type='checkbox']:checked::after {
+  transform: translateX(20px);
 }
 
 .blackout-overlay {
@@ -961,4 +1598,164 @@ body,
   margin-left: auto;
   color: var(--muted);
   font-size: 11px;
+}
+
+/* =========================================================================
+ * 手机横屏专属一屏车机驾驶舱布局（竖屏单手顺手，一横放支架秒变宽屏沉浸驾驶舱！）
+ * ========================================================================= */
+@media (orientation: landscape) and (max-height: 540px) {
+  .app-shell {
+    max-width: 100%;
+    padding: max(6px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    gap: 8px;
+  }
+
+  .top-bar {
+    min-height: 30px;
+  }
+
+  .brand-title {
+    font-size: 16px;
+  }
+
+  .brand-sub,
+  .status-strip {
+    display: none;
+  }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+  }
+
+  .cockpit-grid {
+    gap: 10px;
+  }
+
+  /* 左 62% 全宽真车仪表盘 + 右 38% 紧凑中控与双踏板，一屏完整呈现无需滚动！ */
+  .cockpit-primary {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(260px, 1fr);
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .cluster-card {
+    padding: 8px 10px 8px;
+    border-radius: 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .cluster-top-meta {
+    gap: 6px;
+  }
+
+  .cluster-car-name {
+    font-size: 13px;
+  }
+
+  .gauge-stage {
+    margin: 2px auto;
+  }
+
+  .cluster-bottom-stats {
+    margin-top: 2px;
+    padding-top: 6px;
+    gap: 6px;
+  }
+
+  .control-panel {
+    padding: 8px 10px;
+    border-radius: 16px;
+    gap: 7px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .seg-btn {
+    padding: 6px 6px;
+    font-size: 11px;
+  }
+
+  .ignition-row {
+    gap: 8px;
+  }
+
+  .mode-btn {
+    padding: 6px 4px;
+    font-size: 11px;
+  }
+
+  .start-btn {
+    width: 64px;
+    height: 64px;
+    font-size: 11px;
+  }
+
+  .demo-console-bar {
+    padding: 7px 9px;
+    gap: 8px;
+    border-radius: 12px;
+  }
+
+  .auto-rev-compact {
+    padding: 6px 8px;
+    font-size: 11px;
+  }
+
+  .auto-rev-compact small,
+  .pedal-hint-text {
+    display: none;
+  }
+
+  .cruise-chip {
+    padding: 3px 7px;
+    font-size: 11px;
+  }
+
+  .sim-pedals-box {
+    width: 118px;
+    padding-left: 8px;
+    gap: 3px;
+  }
+
+  .sim-pedals-title {
+    font-size: 11px;
+  }
+
+  .sim-pedals-gear {
+    width: 22px;
+    height: 22px;
+  }
+
+  .metal-brake {
+    width: 56px;
+    height: 40px;
+  }
+
+  .metal-gas {
+    width: 36px;
+    height: 66px;
+  }
+
+  .garage-section {
+    padding: 10px 12px;
+    gap: 8px;
+    border-radius: 16px;
+  }
+
+  .car-slide-card {
+    flex: 0 0 212px;
+    border-radius: 14px;
+  }
+
+  .modal-sheet {
+    max-height: 92vh;
+    padding: 12px 16px max(14px, env(safe-area-inset-bottom));
+  }
 }

@@ -25,6 +25,13 @@ export class VirtualGearbox {
   private cutTimer = 0;
   private blipTimer = 0;
   private shifting: 'none' | 'up' | 'down' = 'none';
+  // 换挡确认防抖计时器 + 反向换挡车速迟滞带 + 短收油保挡（吸收高精度变速箱控制律）
+  private proposalDir: -1 | 0 | 1 = 0;
+  private proposalTimer = 0;
+  private lastShiftDir: -1 | 0 | 1 = 0;
+  private lastShiftSpeedMs = 0;
+  private releaseHoldTimer = 0;
+  private heldUpRpm = 0;
 
   private limiterPhase = 0;
   private driveArmedTimer = 0;
@@ -66,6 +73,12 @@ export class VirtualGearbox {
     this.cutTimer = 0;
     this.blipTimer = 0;
     this.shifting = 'none';
+    this.proposalDir = 0;
+    this.proposalTimer = 0;
+    this.lastShiftDir = 0;
+    this.lastShiftSpeedMs = 0;
+    this.releaseHoldTimer = 0;
+    this.heldUpRpm = 0;
     this.pendingPops = [];
     this.driveArmedTimer = 0;
     this.coastTimer = 0;
@@ -87,6 +100,12 @@ export class VirtualGearbox {
    */
   private wheelRpmToEngineRpm(speedMs: number, gearIdx: number): number {
     const p = this.preset;
+    // 195 手扶拖拉机专属 3 档公路适配齿比（64 / 80 / 100 km/h 对应 1950 RPM 红线，杜绝 2 秒换完 3 档卡死红线！）
+    if (p.id === 'tractor-195') {
+      const topKmh = [64, 80, 100][clamp(gearIdx, 0, 2)] ?? 100;
+      const speedKmh = speedMs * 3.6;
+      return (speedKmh / topKmh) * p.redlineRpm;
+    }
     const wheelRpm = (speedMs / WHEEL_CIRCUMFERENCE_M) * 60;
     const ratio = p.gearRatios[gearIdx] ?? 1;
     const firstGear = p.gearRatios[0] ?? 3.5;
@@ -101,6 +120,12 @@ export class VirtualGearbox {
 
   private computeShiftThresholds(): [number, number] {
     const red = this.preset.redlineRpm;
+    if (this.preset.id === 'tractor-195') {
+      // 195 柴油拖拉机专属清晰换挡窗口：给油到 1680~1890 转干脆升档，回落到 1020~1180 转降档
+      const upRatio = 0.86 + 0.11 * this.upEffort;
+      const downRatio = 0.52 + 0.08 * this.downEffort;
+      return [red * downRatio, red * upRatio];
+    }
     if (this.mode === 'eco') {
       const upRatio = 0.34 + 0.24 * this.upEffort;
       const downRatio = 0.2 + 0.08 * this.downEffort;
@@ -257,33 +282,71 @@ export class VirtualGearbox {
       this.shifting = 'none';
     }
 
-    const [downRpm, upRpm] = this.computeShiftThresholds();
+    const [downRpm, baseUpRpm] = this.computeShiftThresholds();
+    // 短收油保挡（Release Hold）：运动/赛道持续加速后松脚，短时保持高升档线再缓落，攻弯前不乱升档！
+    if (speedMs >= 2.2 && !overrun && this.load > 0.34 && accel > 0.45 && (this.mode === 'sport' || this.mode === 'track')) {
+      this.heldUpRpm = Math.max(this.heldUpRpm, baseUpRpm);
+      this.releaseHoldTimer = this.mode === 'track' ? 1.25 : 0.85;
+    } else if (this.releaseHoldTimer > 0) {
+      this.releaseHoldTimer = Math.max(0, this.releaseHoldTimer - dt);
+    } else {
+      this.heldUpRpm += (baseUpRpm - this.heldUpRpm) * (1 - Math.exp(-dt / 0.75));
+    }
+    const upRpm = Math.max(baseUpRpm, this.heldUpRpm);
     const rawGearRpm = this.wheelRpmToEngineRpm(speedMs, this.gear);
 
     const maxGear = p.gearRatios.length - 1;
     const isSmoothEv = p.id === 'bmw-i3-iconic';
+    const isTractor = p.id === 'tractor-195';
+
+    // 双向反向换挡车速迟滞带：刚升完档须车速回落 > max(1.2m/s, 6%车速) 或明确深踩/强刹才允许反降，根治拉锯跳档！
+    const allowsReverseShift = (dir: -1 | 1): boolean => {
+      if (this.lastShiftDir === 0 || dir * this.lastShiftDir >= 0 || this.steadyCruiseTimer >= 1.0) return true;
+      const band = Math.max(1.2, this.lastShiftSpeedMs * 0.06);
+      if (dir > 0) return speedMs > this.lastShiftSpeedMs + band || rawGearRpm >= p.redlineRpm * 0.94;
+      return speedMs < this.lastShiftSpeedMs - band || this.load > 0.55 || accel <= -1.2;
+    };
+
+    const confirmShift = (dir: -1 | 1, immediate: boolean): boolean => {
+      if (this.proposalDir !== dir) {
+        this.proposalDir = dir;
+        this.proposalTimer = 0;
+      }
+      this.proposalTimer += dt;
+      const needSec = immediate ? 0 : this.mode === 'track' ? 0.055 : this.mode === 'sport' ? 0.075 : 0.11;
+      if (this.proposalTimer >= needSec) {
+        this.proposalDir = 0;
+        this.proposalTimer = 0;
+        return true;
+      }
+      return false;
+    };
+
     if (speedMs < 2.2 && this.gear > 0) {
       // 极低速滑停（<8 km/h）直接干脆归回 1 档，不拖高档
       this.gear = 0;
+      this.proposalDir = 0;
+      this.proposalTimer = 0;
     } else if (this.shiftCooldown <= 0 && speedMs > 1.5) {
       // 1) 舒适/节能模式松油滑行（非重刹）>0.42s 时自动顺滑进高巡航档卸转（受真实车速档位护栏约束）
       const nextGearIdx = this.gear + 1;
-      const minCruiseKmhForNext = CRUISE_MIN_SPEED_KMH[nextGearIdx] ?? 125;
+      const minCruiseKmhForNext = isTractor ? [0, 14, 26][nextGearIdx] ?? 40 : CRUISE_MIN_SPEED_KMH[nextGearIdx] ?? 125;
       const nextUpRpm =
         this.gear < maxGear ? this.wheelRpmToEngineRpm(speedMs, nextGearIdx) : 0;
 
       const wantCoastUpshift =
         !isSmoothEv &&
+        !isTractor &&
         overrun &&
         (this.mode === 'comfort' || this.mode === 'eco') &&
         this.coastTimer > 0.42 &&
+        this.releaseHoldTimer <= 0 &&
         accel > -2.2 &&
         this.gear < maxGear &&
         speedKmh >= minCruiseKmhForNext &&
         nextUpRpm >= p.idleRpm * 1.65;
 
-      // 2) 全速域智能定速巡航升档（受真实宝马 ZF 8AT 车速档位护栏约束：20 码最多 2 档、35 码最多 3 档、45 码最多 4 档、110+ 进 8 档）：
-      //    稳速 > 1.3s 自动无顿挫升入合理巡航档，同时主动排气阀门全速域柔和关阀安静不直叫
+      // 2) 全速域智能定速巡航升档（受真实宝马 ZF 8AT 车速档位护栏约束）：
       const cruiseTargetRpm =
         this.mode === 'eco'
           ? p.idleRpm * 2.1
@@ -292,6 +355,7 @@ export class VirtualGearbox {
             : p.idleRpm * 2.45;
       const wantSteadyCruiseUpshift =
         !isSmoothEv &&
+        !isTractor &&
         this.mode !== 'track' &&
         this.steadyCruiseTimer > 1.3 &&
         this.gear < maxGear &&
@@ -300,49 +364,55 @@ export class VirtualGearbox {
         nextUpRpm >= p.idleRpm * 1.9;
 
       const canUpshift = this.gear < maxGear && (this.holdUpTimer <= 0 || rawGearRpm > p.redlineRpm * 0.93);
-      if (wantCoastUpshift || wantSteadyCruiseUpshift) {
-        this.gear++;
-        this.shifting = 'up';
-        this.cutTimer = 0; // 滑行/定速进高档无断油顿挫，丝滑卸转
-        this.shiftCooldown = wantSteadyCruiseUpshift ? 0.65 : 0.5;
-        this.holdDownTimer = 0.85;
-      } else if (canUpshift && rawGearRpm >= upRpm && !overrun) {
-        this.gear++;
-        this.shifting = isSmoothEv ? 'none' : 'up';
-        this.cutTimer = isSmoothEv ? 0 : Math.max(0.07, p.shiftTime);
-        this.shiftCooldown = 0.55;
-        this.holdDownTimer = 0.85; // 升档后锁定 0.85s 禁止立即降档，彻底杜绝急加急减乱跳档
-
-        // 按声音性格分档触发真实升档机械冲击声（Shift Thump，非炸街放炮）：
-        // - 涡轮性能 / 美式肌肉 / GTI 运动/赛道深油门升档触发紧致“咚-噗！”
-        // - 自吸高转超跑高转升档轻脆冲击；原厂纯净车极度克制；纯电 i3 绝对 0 冲击
-        if (!isSmoothEv && onShiftThump && this.load > 0.52 && (this.mode === 'sport' || this.mode === 'track')) {
-          const modeMul = this.mode === 'track' ? 1.15 : 0.92;
-          const classThump =
-            p.soundClass === 'turbo-perf' || p.soundClass === 'muscle-sc'
-              ? 0.56
-              : p.soundClass === 'fx-special'
-                ? 0.62
-                : p.soundClass === 'na-highrev'
-                  ? 0.4
-                  : this.mode === 'track'
-                    ? 0.2
-                    : 0;
-          if (classThump > 0) {
-            onShiftThump(clamp(classThump * (0.65 + 0.35 * this.load) * modeMul, 0.12, 0.72));
-          }
+      if ((wantCoastUpshift || wantSteadyCruiseUpshift) && allowsReverseShift(1)) {
+        if (confirmShift(1, false)) {
+          this.gear++;
+          this.lastShiftDir = 1;
+          this.lastShiftSpeedMs = speedMs;
+          this.shifting = 'up';
+          this.cutTimer = 0; // 滑行/定速进高档无断油顿挫，丝滑卸转
+          this.shiftCooldown = wantSteadyCruiseUpshift ? 0.65 : 0.5;
+          this.holdDownTimer = 0.85;
         }
+      } else if (canUpshift && rawGearRpm >= upRpm && !overrun && allowsReverseShift(1)) {
+        if (confirmShift(1, rawGearRpm >= p.redlineRpm * 0.95)) {
+          this.gear++;
+          this.lastShiftDir = 1;
+          this.lastShiftSpeedMs = speedMs;
+          this.shifting = isSmoothEv ? 'none' : 'up';
+          this.cutTimer = isSmoothEv ? 0 : Math.max(0.07, p.shiftTime);
+          this.shiftCooldown = 0.55;
+          this.holdDownTimer = 0.85;
 
-        if (!isSmoothEv && this.mode !== 'eco' && this.load > 0.45 && p.sound.pops > 0.25) {
-          const popMul = this.mode === 'comfort' ? 0.5 : this.mode === 'track' ? 1.05 : 0.85;
-          this.schedulePopBurst(1, (0.72 + this.load * 0.25) * popMul);
+          // 按声音性格分档触发真实升档机械冲击声（195 拖拉机每次升档触发铁齿轮咔哒声！）
+          if (isTractor && onShiftThump) {
+            onShiftThump(0.62);
+          } else if (!isSmoothEv && onShiftThump && this.load > 0.52 && (this.mode === 'sport' || this.mode === 'track')) {
+            const modeMul = this.mode === 'track' ? 1.15 : 0.92;
+            const classThump =
+              p.soundClass === 'turbo-perf' || p.soundClass === 'muscle-sc'
+                ? 0.56
+                : p.soundClass === 'fx-special'
+                  ? 0.62
+                  : p.soundClass === 'na-highrev'
+                    ? 0.4
+                    : this.mode === 'track'
+                      ? 0.2
+                      : 0;
+            if (classThump > 0) {
+              onShiftThump(clamp(classThump * (0.65 + 0.35 * this.load) * modeMul, 0.12, 0.72));
+            }
+          }
+
+          if (!isSmoothEv && !isTractor && this.mode !== 'eco' && this.load > 0.45 && p.sound.pops > 0.25) {
+            const popMul = this.mode === 'comfort' ? 0.5 : this.mode === 'track' ? 1.05 : 0.85;
+            this.schedulePopBurst(1, (0.72 + this.load * 0.25) * popMul);
+          }
         }
       } else if (this.gear > 0) {
         const nextLowRpm = this.wheelRpmToEngineRpm(speedMs, this.gear - 1);
-        // 严禁在 > 15 km/h 滑行时从 2 档强行砸进 1 档飙 6000+ 转（实车日志 110.8s 实锤 Bug 修复！）
-        const blockFirstGearDrop = this.gear === 1 && speedKmh > 15 && rawGearRpm > p.idleRpm * 1.5;
+        const blockFirstGearDrop = !isTractor && this.gear === 1 && speedKmh > 15 && rawGearRpm > p.idleRpm * 1.5;
 
-        // 理性化滑行/刹车降档门槛：轻滑行不乱砸低档，只有真正踩刹车（accel <= -1.5）才积极连降
         const isBrakeDown = overrun && accel <= -1.5;
         const coastDownLimit =
           this.mode === 'track'
@@ -353,8 +423,6 @@ export class VirtualGearbox {
                 ? p.redlineRpm * 0.3
                 : p.idleRpm * 1.55;
 
-        // 核心公理（彻底根治日志 73s~81s 的 6↔7 档每秒轰 52% 油门死循环！）：
-        // 只要处于稳态巡航（非加速、非刹车），降档门槛锁定为防拖档线 1.48×怠速，绝不用运动模式高降档线把巡航高档一巴掌拍下来！
         const isCruisingLowLoad = !overrun && Math.abs(accel) < 0.45 && this.load < 0.32;
         const activeDownRpm = isCruisingLowLoad ? p.idleRpm * 1.48 : downRpm;
         const maxNextLowRpm = isBrakeDown ? p.redlineRpm * 0.76 : p.redlineRpm * 0.65;
@@ -363,33 +431,54 @@ export class VirtualGearbox {
           !blockFirstGearDrop &&
           ((overrun && rawGearRpm < coastDownLimit) || (!overrun && rawGearRpm < activeDownRpm));
         const canDownshift = this.holdDownTimer <= 0 || rawGearRpm < p.idleRpm * 1.38;
-        if (canDownshift && shouldDownshift && nextLowRpm < maxNextLowRpm) {
-          this.gear--;
-          this.shifting = isSmoothEv ? 'none' : 'down';
-          // 只有在真减速刹车或明显踩油门需要降档时才给柔和补油；定速防拖档降档严禁轰 52% 油门！
-          const allowBlip =
-            !isSmoothEv &&
-            this.mode !== 'eco' &&
-            !isCruisingLowLoad &&
-            ((overrun && accel <= -1.0) || (!overrun && this.load > 0.36));
-          this.blipTimer = allowBlip ? 0.11 : 0;
-          this.holdUpTimer = 1.25;
-          this.shiftCooldown = isHeavyBrake ? 0.45 : 0.58;
-          if (allowBlip && p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
-            this.pendingPops.push({
-              delay: 0.16,
-              strength: this.mode === 'track' ? 0.78 : 0.62
-            });
+        if (canDownshift && shouldDownshift && nextLowRpm < maxNextLowRpm && allowsReverseShift(-1)) {
+          if (confirmShift(-1, isHeavyBrake || rawGearRpm < p.idleRpm * 1.25)) {
+            this.gear--;
+            this.lastShiftDir = -1;
+            this.lastShiftSpeedMs = speedMs;
+            this.shifting = isSmoothEv ? 'none' : 'down';
+            const allowBlip =
+              !isSmoothEv &&
+              !isTractor &&
+              this.mode !== 'eco' &&
+              !isCruisingLowLoad &&
+              ((overrun && accel <= -1.0) || (!overrun && this.load > 0.36));
+            this.blipTimer = allowBlip ? 0.11 : 0;
+            this.holdUpTimer = 1.25;
+            this.shiftCooldown = isHeavyBrake ? 0.45 : 0.58;
+            if (isTractor && onShiftThump) {
+              onShiftThump(0.5);
+            }
+            if (allowBlip && p.sound.pops > 0.4 && (this.mode === 'sport' || this.mode === 'track')) {
+              this.pendingPops.push({
+                delay: 0.16,
+                strength: this.mode === 'track' ? 0.78 : 0.62
+              });
+            }
           }
+        } else {
+          this.proposalDir = 0;
+          this.proposalTimer = 0;
         }
+      } else {
+        this.proposalDir = 0;
+        this.proposalTimer = 0;
       }
+    } else {
+      this.proposalDir = 0;
+      this.proposalTimer = 0;
     }
 
     // 4. 线性精准齿比 + 真实液力变矩器起步滑差模型：
-    //    0 km/h 轻踩电门即刻拉起转速，且 0→18 km/h 随车速一路单调顺滑往上爬，彻底消除 1260 转卡平台 1.3 秒！
+    //    195 拖拉机为干式离合器硬连接，禁用超跑 +1150 转液力滑差，改用柔和线性联动 + 离心调速器平稳限速！
     const wheelRpm = this.wheelRpmToEngineRpm(speedMs, this.gear);
     let targetRpm = Math.max(p.idleRpm, wheelRpm);
-    if (!isSmoothEv && !overrun && this.gear === 0 && speedMs < 5.0 && this.load > 0.08) {
+    if (isTractor) {
+      if (!overrun && this.gear === 0 && speedMs < 4.5 && this.load > 0.08) {
+        const slipFade = Math.pow(Math.max(0, 1 - speedMs / 4.5), 1.2);
+        targetRpm = Math.max(targetRpm, p.idleRpm + wheelRpm * 0.55 + this.load * 220 * slipFade);
+      }
+    } else if (!isSmoothEv && !overrun && this.gear === 0 && speedMs < 5.0 && this.load > 0.08) {
       const slipFade = Math.pow(Math.max(0, 1 - speedMs / 5.0), 1.35);
       const launchRpm = p.idleRpm + wheelRpm * 0.72 + this.load * 1150 * slipFade;
       targetRpm = Math.max(targetRpm, launchRpm);
@@ -399,7 +488,7 @@ export class VirtualGearbox {
     let effectiveOverrun = overrun;
 
     if (this.cutTimer > 0) {
-      effectiveLoad *= 0.08;
+      effectiveLoad *= isTractor ? 0.2 : 0.08;
     }
     if (this.blipTimer > 0) {
       // 降档补油自然上挑转速（幅度适中 0.52 负载 + 560rpm），与沉稳反拖声顺滑衔接不突兀
@@ -409,7 +498,11 @@ export class VirtualGearbox {
     }
 
     let revLimiter = false;
-    if (targetRpm > p.redlineRpm * 1.015) {
+    if (isTractor) {
+      // 柴油机靠机械离心调速器平稳限速在 1950 RPM，绝不触发汽油跑车机关枪断油抖动！
+      targetRpm = Math.min(p.redlineRpm, targetRpm);
+      this.limiterPhase = 0;
+    } else if (targetRpm > p.redlineRpm * 1.015) {
       revLimiter = true;
       this.limiterPhase += dt;
       const onCut = Math.floor(this.limiterPhase / 0.07) % 2 === 0;
@@ -419,16 +512,20 @@ export class VirtualGearbox {
       this.limiterPhase = 0;
     }
 
-    // 升档干脆落转 (0.030s)，降档干脆上冲补油 (0.025s)，滑行卸转柔顺 (0.085s)，平时丝滑跟脚 (0.048s)
-    const rpmTau = isSmoothEv
-      ? 0.13
-      : this.blipTimer > 0
-        ? 0.025
-        : this.cutTimer > 0
-          ? 0.03
-          : effectiveOverrun && this.shifting === 'up'
-            ? 0.085
-            : 0.048;
+    // 拖拉机铸铁大飞轮惯量大，转速升降更沉稳有力（0.16s）；跑车升档干脆落转
+    const rpmTau = isTractor
+      ? this.cutTimer > 0
+        ? 0.09
+        : 0.16
+      : isSmoothEv
+        ? 0.13
+        : this.blipTimer > 0
+          ? 0.025
+          : this.cutTimer > 0
+            ? 0.03
+            : effectiveOverrun && this.shifting === 'up'
+              ? 0.085
+              : 0.048;
     this.rpm += (targetRpm - this.rpm) * (1 - Math.exp(-dt / rpmTau));
 
     // 5. 急收油回火上膛与连发触发
