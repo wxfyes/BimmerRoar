@@ -36,6 +36,7 @@ import {
   isLocalDevEnvironment,
   loadAccessState,
   redeemCardCode,
+  resolveApiUrl,
   saveAccessState,
   syncDeviceWithCloud,
   type AccessState,
@@ -701,7 +702,7 @@ export const App: React.FC = () => {
       }
       setAccessState(res.state);
       // 同步上报云端记录（静默不阻塞）
-      void fetch('/api/unlock/ad-reward', {
+      void fetch(resolveApiUrl('/api/unlock/ad-reward'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ deviceId: res.state.deviceId, rewardType })

@@ -48,6 +48,9 @@ export interface AccessSummary {
 
 const STORAGE_KEY = 'bimmer-roar-access-v1';
 
+/** 线上正式域名（用于 iOS / Android 原生 App 直连 Cloudflare D1 与生成车友分享链接） */
+export const PUBLIC_SITE_ORIGIN = 'https://mnsl.2233023.xyz';
+
 export const DEFAULT_MONETIZATION_CONFIG: RemoteMonetizationConfig = {
   monetizationEnabled: true,
   freeCarIds: ['bmw-m4', 'bmw-i3-iconic', 'golf-gti'],
@@ -70,12 +73,6 @@ const LOCAL_DEV_CARDS: Record<string, { type: 'week' | 'month' | 'lifetime'; day
   'ROAR-07D-2026': { type: 'week', days: 7, label: '7 天免广告周卡' }
 };
 
-export function isLocalDevEnvironment(): boolean {
-  if (typeof window === 'undefined') return false;
-  const h = window.location.hostname;
-  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
-}
-
 export function isNativeAppShell(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as unknown as {
@@ -83,7 +80,39 @@ export function isNativeAppShell(): boolean {
     webkit?: { messageHandlers?: { bimmerAudio?: unknown } };
     Capacitor?: { isNativePlatform?: () => boolean };
   };
-  return Boolean(w.BimmerAndroid || w.webkit?.messageHandlers?.bimmerAudio || w.Capacitor?.isNativePlatform?.());
+  const proto = window.location.protocol;
+  const host = window.location.hostname;
+  return Boolean(
+    w.BimmerAndroid ||
+      w.webkit?.messageHandlers?.bimmerAudio ||
+      w.Capacitor?.isNativePlatform?.() ||
+      proto === 'capacitor:' ||
+      proto === 'file:' ||
+      (proto === 'https:' && host === 'localhost')
+  );
+}
+
+export function isLocalDevEnvironment(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isNativeAppShell()) return false;
+  const h = window.location.hostname;
+  return window.location.protocol === 'http:' && (h === 'localhost' || h === '127.0.0.1' || h === '[::1]');
+}
+
+/** 统一拼装后端 API 地址：网页走同源相对路径，iOS / Android 原生 App 自动直连线上正式域名 */
+export function resolveApiUrl(path: string): string {
+  if (isNativeAppShell()) {
+    return `${PUBLIC_SITE_ORIGIN}${path}`;
+  }
+  return path;
+}
+
+/** 获取用于生成车友分享链接的公网域名：App 内自动使用正式域名，网页端自动提取当前网址 */
+export function getShareOrigin(): string {
+  if (typeof window === 'undefined') return PUBLIC_SITE_ORIGIN;
+  if (isNativeAppShell()) return PUBLIC_SITE_ORIGIN;
+  if (/^https?:\/\//i.test(window.location.origin)) return window.location.origin;
+  return PUBLIC_SITE_ORIGIN;
 }
 
 /** 统一检测是否存在原生激励视频广告 SDK（只有接入真实 AdMob / 穿山甲 SDK 的 App 才返回 true） */
@@ -361,7 +390,7 @@ export async function redeemCardCode(
 
   // 1. 优先请求云端权威核销 (/api/unlock/redeem)
   try {
-    const res = await fetch('/api/unlock/redeem', {
+    const res = await fetch(resolveApiUrl('/api/unlock/redeem'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceId: state.deviceId, code })
@@ -435,7 +464,7 @@ export async function applyInviteCode(
 
   // 1. 优先走 Cloudflare D1 权威校验（必须存在真实邀请人 + 非自邀 + 防同 IP 刷量）
   try {
-    const res = await fetch('/api/unlock/invite', {
+    const res = await fetch(resolveApiUrl('/api/unlock/invite'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -487,7 +516,7 @@ export async function syncDeviceWithCloud(
   state: AccessState
 ): Promise<{ synced: boolean; state: AccessState; newInvites: number }> {
   try {
-    const res = await fetch('/api/unlock/sync', {
+    const res = await fetch(resolveApiUrl('/api/unlock/sync'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -545,7 +574,7 @@ export async function syncDeviceWithCloud(
 /** 拉取云端热控配置（失败时静默回退默认配置，0 阻塞） */
 export async function fetchRemoteConfig(): Promise<RemoteMonetizationConfig> {
   try {
-    const res = await fetch('/api/config', { cache: 'no-store' });
+    const res = await fetch(resolveApiUrl('/api/config'), { cache: 'no-store' });
     if (!res.ok) return DEFAULT_MONETIZATION_CONFIG;
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) return DEFAULT_MONETIZATION_CONFIG;

@@ -19,6 +19,7 @@ import {
   canClaimAdReward,
   formatRemainDuration,
   getAccessSummary,
+  getShareOrigin,
   hasNativeRewardedAdSdk,
   isLocalDevEnvironment,
   isNativeAppShell,
@@ -129,21 +130,13 @@ export const UnlockModal: React.FC<Props> = ({
   };
 
   const handleCopyInvite = async () => {
-    const origin =
-      typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
-        ? window.location.origin
-        : '';
-    const shareUrl = origin ? `${origin}/?inv=${accessState.myInviteCode}` : '';
-    const shareText = shareUrl
-      ? `我在用 BimmerRoar 真车声浪驾驶舱，27 台超跑+8套流光仪表太爽了！点链接直接打开：${shareUrl} （或手动填邀请码【${accessState.myInviteCode}】），咱俩各领 ${config.inviteBonusDays} 天全车解锁！`
-      : `我在用 BimmerRoar 真车声浪驾驶舱，27 台超跑+8套流光仪表太爽了！打开填入我的专属邀请码【${accessState.myInviteCode}】，咱俩各领 ${config.inviteBonusDays} 天全车解锁！`;
+    const shareUrl = `${getShareOrigin()}/?inv=${accessState.myInviteCode}`;
+    const shareText = `我在用 BimmerRoar 真车声浪驾驶舱，27 台超跑+8套流光仪表太爽了！点链接直接打开：${shareUrl} （或手动填邀请码【${accessState.myInviteCode}】），咱俩各领 ${config.inviteBonusDays} 天全车解锁！`;
     await copyToClipboard(shareText);
     setCopiedCode(true);
     setFeedback({
       ok: true,
-      text: shareUrl
-        ? `已复制专属分享链接与口令（${shareUrl}），发给车友点开即自动领 ${config.inviteBonusDays} 天！`
-        : `已复制邀请口令（${accessState.myInviteCode}），发给车友填入即可各得 ${config.inviteBonusDays} 天！`
+      text: `已复制专属分享链接与口令（${shareUrl}），发给车友点开即自动领 ${config.inviteBonusDays} 天！`
     });
     window.setTimeout(() => setCopiedCode(false), 2400);
   };
@@ -169,14 +162,15 @@ export const UnlockModal: React.FC<Props> = ({
     if (res.ok) setInviteInput('');
   };
 
-  const handleAppDownloadClick = () => {
+  const handleAppDownloadClick = async () => {
     if (appUrl) {
       window.open(appUrl, '_blank', 'noopener,noreferrer');
       return;
     }
+    await copyToClipboard(douyinId);
     setFeedback({
       ok: true,
-      text: `iOS / Android 原生 App 正在完善广告解锁体验，敬请期待！可先抖音私信 ${douyinId} 获取首发通知`
+      text: `已复制抖音号 ${douyinId}！私信发送「领包」即可获取最新 iOS / Android 锁屏不断音安装包`
     });
   };
 
@@ -379,16 +373,16 @@ export const UnlockModal: React.FC<Props> = ({
                 </div>
                 <div className="app-download-copy">
                   <strong>BimmerRoar 原生 App（iOS / Android）</strong>
-                  <small>支持锁屏息屏照常轰鸣 · 切高德导航不断音 · CarPlay 自动点火 · 后续支持看广告免费解锁</small>
+                  <small>支持锁屏息屏照常轰鸣 · 切高德导航不断音 · CarPlay 自动点火 · 与网页版 VIP 卡密全端通用</small>
                 </div>
               </div>
               <button
                 type="button"
                 className={`app-download-btn ${appUrl ? 'ready' : 'soon'}`}
-                onClick={handleAppDownloadClick}
+                onClick={() => void handleAppDownloadClick()}
               >
                 <Download size={14} />
-                <span>{appUrl ? '立即下载 iOS / Android 客户端' : 'App 即将开放下载（敬请期待）'}</span>
+                <span>{appUrl ? '立即下载 iOS / Android 客户端' : `私信抖音 ${douyinId} 获取原生安装包`}</span>
               </button>
             </div>
           )}

@@ -1,6 +1,6 @@
-// 一键批量生成 BimmerRoar 尊享 VIP 卡密（密码学真随机，直接导入 Cloudflare D1 即刻生效）
-// 用法：node server/gen-cards.mjs <week|month|quarter|halfyear|year|lifetime> <数量> [渠道]
-// 批量五档同生：node server/gen-cards.mjs all 10 douyin
+// 一键批量生成 BimmerRoar 尊享 VIP 卡密（密码学真随机，纯净单行 SQL 兼容 Cloudflare D1 网页控制台）
+// 用法：node server/gen-cards.mjs <week|month|quarter|halfyear|year|lifetime|all> <数量> [渠道] [输出前缀]
+// 示例：node server/gen-cards.mjs all 10 douyin server/cards_batch2
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -36,14 +36,8 @@ function genBatch(typeKey, count, channel, now) {
     codes.add(`${spec.prefix}-${randPart(4)}-${randPart(4)}`);
   }
   const list = [...codes];
-  const sqlLines = [
-    `-- ${spec.label} x ${count} (channel=${channel})`,
-    ...list.map(
-      (code) =>
-        `INSERT INTO redeem_cards (code, vip_type, days, channel, created_at) VALUES ('${code}', '${typeKey}', ${spec.days}, '${channel}', ${now});`
-    )
-  ];
-  return { spec, list, sqlLines };
+  const tuples = list.map((code) => `('${code}', '${typeKey}', ${spec.days}, '${channel}', ${now})`);
+  return { spec, list, tuples };
 }
 
 const [, , argType = 'all', countStr = '10', channel = 'douyin', outBase = ''] = process.argv;
@@ -51,7 +45,7 @@ const count = Math.max(1, Math.min(1000, Number(countStr) || 10));
 const now = Date.now();
 const targetTiers = argType === 'all' ? ['week', 'month', 'quarter', 'halfyear', 'year'] : [argType];
 
-const allSql = [`-- BimmerRoar VIP 卡密入库 SQL（生成时间：${new Date(now).toISOString()}）`];
+const allTuples = [];
 const allTxt = [
   `BimmerRoar 尊享 VIP 卡密发卡台账（生成时间：${new Date(now).toLocaleString('zh-CN')}）`,
   '⚠️ 请妥善保管本文件，切勿公开上传；发出一张可在后面打 [已售] 标记。',
@@ -59,8 +53,8 @@ const allTxt = [
 ];
 
 for (const tier of targetTiers) {
-  const { spec, list, sqlLines } = genBatch(tier, count, channel, now);
-  allSql.push('', ...sqlLines);
+  const { spec, list, tuples } = genBatch(tier, count, channel, now);
+  allTuples.push(...tuples);
   allTxt.push(`=== ${spec.label}（共 ${count} 张）===`);
   list.forEach((c, i) => {
     allTxt.push(`${String(i + 1).padStart(2, '0')}. ${c}   [未售]`);
@@ -68,12 +62,15 @@ for (const tier of targetTiers) {
   allTxt.push('');
 }
 
+// 兼容 Cloudflare D1 网页单行控制台：绝不加 `--` 注释，输出纯净单行批量 INSERT 语句
+const singleSql = `INSERT OR IGNORE INTO redeem_cards (code, vip_type, days, channel, created_at) VALUES ${allTuples.join(', ')};`;
+
 if (outBase) {
   const sqlPath = path.resolve(`${outBase}.sql`);
   const txtPath = path.resolve(`${outBase}.txt`);
-  fs.writeFileSync(sqlPath, allSql.join('\n') + '\n', 'utf8');
+  fs.writeFileSync(sqlPath, singleSql + '\n', 'utf8');
   fs.writeFileSync(txtPath, allTxt.join('\n') + '\n', 'utf8');
   console.log(`Generated:\n- SQL: ${sqlPath}\n- TXT: ${txtPath}`);
 } else {
-  console.log(allSql.join('\n'));
+  console.log(singleSql);
 }
