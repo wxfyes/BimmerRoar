@@ -20,8 +20,34 @@ declare global {
   interface Window {
     __onNativeLocation?: (payload: NativeLocationPayload) => void;
     __onNativeMotion?: (payload: NativeMotionPayload) => void;
+    __onAndroidLocationPermResult?: (granted: boolean, gpsEnabled: boolean) => void;
     __bimmerNativeTick?: (dt: number) => void;
   }
+}
+
+function detectInAppBrowserName(): string | null {
+  if (typeof navigator === 'undefined') return null;
+  const ua = navigator.userAgent || '';
+  if (/MicroMessenger/i.test(ua)) return '微信';
+  if (/Aweme|BytedanceWebview|Douyin|Toutiao/i.test(ua)) return '抖音';
+  if (/QQ\//i.test(ua)) return 'QQ';
+  if (/xhslink|XiaoHongShu/i.test(ua)) return '小红书';
+  return null;
+}
+
+function getAndroidLocBridge(): {
+  requestLocationPermission?: () => void;
+  hasLocationPermission?: () => boolean;
+} | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    (window as unknown as {
+      BimmerAndroid?: {
+        requestLocationPermission?: () => void;
+        hasLocationPermission?: () => boolean;
+      };
+    }).BimmerAndroid ?? null
+  );
 }
 
 function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -219,6 +245,31 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       }
     }
 
+    // 1. Android 原生 APK：直接走原生系统定位授权 + 纯卫星 GPS_PROVIDER 接管，彻底杜绝 WebView 误报「定位权限被拒绝」
+    const androidBridge = getAndroidLocBridge();
+    if (androidBridge?.requestLocationPermission) {
+      window.__onAndroidLocationPermResult = (granted: boolean, gpsEnabled: boolean) => {
+        if (granted) {
+          this.usingNativeGps = true;
+          this.status = gpsEnabled
+            ? '原生卫星 GPS 搜星中…（请移步室外或窗边获取信号）'
+            : '请先在手机下拉菜单打开「位置信息 (GPS)」总开关';
+        } else {
+          this.usingNativeGps = false;
+          this.status = '定位权限未授予：请在系统「应用管理 → 权限 → 位置信息」中设为允许';
+        }
+      };
+      this.status = '正在请求安卓卫星定位权限…';
+      try {
+        androidBridge.requestLocationPermission();
+      } catch {
+        // 降级
+      }
+      return;
+    }
+
+    // 2. 网页版 / iOS：自动识别抖音/微信等内置浏览器限制并给出明确解决指引
+    const inAppName = detectInAppBrowserName();
     if ('geolocation' in navigator) {
       this.watchId = navigator.geolocation.watchPosition(
         (pos) => {
@@ -230,11 +281,13 @@ export class GpsMotionTelemetry implements TelemetryProvider {
         (err) => {
           if (this.usingNativeGps) return;
           if (err.code === err.PERMISSION_DENIED) {
-            this.status = '定位权限被拒绝（请在系统设置中允许位置权限）';
+            this.status = inAppName
+              ? `${inAppName}内置浏览器屏蔽了网页定位！请点右上角「···」选「在浏览器中打开」即可 GPS 驾驶`
+              : '定位权限被拒绝：请点地址栏左侧权限图标允许「位置」，或换 Safari / Chrome 打开';
           } else if (err.code === err.POSITION_UNAVAILABLE) {
-            this.status = 'GPS 信号弱（请开出地库/隧道）';
+            this.status = 'GPS 信号弱（请开出地库/移步室外）';
           } else {
-            this.status = '定位超时，正在重试…';
+            this.status = '正在持续搜星，请移步室外或稍候…';
           }
         },
         {
@@ -244,7 +297,9 @@ export class GpsMotionTelemetry implements TelemetryProvider {
         }
       );
     } else if (!this.usingNativeGps) {
-      this.status = '当前浏览器不支持定位';
+      this.status = inAppName
+        ? `${inAppName}内置浏览器不支持定位，请点右上角选「在系统浏览器中打开」`
+        : '当前浏览器不支持定位，请换 Safari / Chrome 打开';
       throw new Error(this.status);
     }
   }
@@ -260,6 +315,7 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     }
     window.__onNativeLocation = undefined;
     window.__onNativeMotion = undefined;
+    window.__onAndroidLocationPermResult = undefined;
     this.usingNativeGps = false;
     this.usingNativeMotion = false;
     this.imuAccelBoost = 0;

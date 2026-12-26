@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.location.LocationManager;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
@@ -36,11 +37,13 @@ import java.util.Locale;
  */
 public class MainActivity extends BridgeActivity {
     private static final int REQ_NOTIF_PERM = 20261;
+    private static final int REQ_LOC_PERM = 20262;
 
     private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
     private static volatile boolean foreground = true;
     private static volatile boolean engineRunning = false;
     private static volatile boolean autoStopOnDisconnect = true;
+    private volatile boolean permDialogActive = false;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private AudioManager audioManager;
@@ -58,6 +61,7 @@ public class MainActivity extends BridgeActivity {
         if (webView != null) {
             WebSettings settings = webView.getSettings();
             settings.setMediaPlaybackRequiresUserGesture(false);
+            settings.setGeolocationEnabled(true);
             webView.addJavascriptInterface(new AndroidRoarBridge(), "BimmerAndroid");
         }
 
@@ -206,10 +210,75 @@ public class MainActivity extends BridgeActivity {
         evalJs(js);
     }
 
+    private boolean hasLocationPermissionInternal() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean isSystemGpsEnabled() {
+        try {
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            return lm != null && lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private void notifyLocationPermToJs(boolean granted) {
+        boolean gpsOn = isSystemGpsEnabled();
+        String js = String.format(
+                Locale.US,
+                "window.__onAndroidLocationPermResult&&window.__onAndroidLocationPermResult(%s,%s);",
+                granted ? "true" : "false",
+                gpsOn ? "true" : "false"
+        );
+        evalJs(js);
+    }
+
+    private void requestLocationPermissionInternal() {
+        if (hasLocationPermissionInternal()) {
+            if (engineRunning) {
+                startRoarServiceInternal("BimmerRoar");
+            }
+            notifyLocationPermToJs(true);
+            return;
+        }
+        if (permDialogActive) return;
+        permDialogActive = true;
+        java.util.ArrayList<String> perms = new java.util.ArrayList<>();
+        perms.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        perms.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        ActivityCompat.requestPermissions(this, perms.toArray(new String[0]), REQ_LOC_PERM);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_LOC_PERM || requestCode == REQ_NOTIF_PERM) {
+            permDialogActive = false;
+        }
+        if (requestCode == REQ_LOC_PERM) {
+            boolean granted = hasLocationPermissionInternal();
+            if (granted && engineRunning) {
+                startRoarServiceInternal("BimmerRoar");
+            }
+            notifyLocationPermToJs(granted);
+        }
+    }
+
     private void requestNotificationPermissionIfNeeded() {
+        if (permDialogActive) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
+                permDialogActive = true;
                 ActivityCompat.requestPermissions(
                         this,
                         new String[]{Manifest.permission.POST_NOTIFICATIONS},
@@ -271,6 +340,17 @@ public class MainActivity extends BridgeActivity {
         act.evalJs(js);
     }
 
+    public static void dispatchNativeGpsReady(boolean gpsEnabled) {
+        MainActivity act = activeInstance.get();
+        if (act == null) return;
+        String js = String.format(
+                Locale.US,
+                "window.__onAndroidLocationPermResult&&window.__onAndroidLocationPermResult(true,%s);",
+                gpsEnabled ? "true" : "false"
+        );
+        act.evalJs(js);
+    }
+
     public static void dispatchNativeLocation(double lat, double lon, double speed, double accuracy, long timestamp) {
         MainActivity act = activeInstance.get();
         if (act == null || !engineRunning) return;
@@ -315,6 +395,16 @@ public class MainActivity extends BridgeActivity {
         public void ready(boolean autoStop) {
             autoStopOnDisconnect = autoStop;
             mainHandler.post(() -> checkAndNotifyAudioRoute(true));
+        }
+
+        @JavascriptInterface
+        public boolean hasLocationPermission() {
+            return hasLocationPermissionInternal();
+        }
+
+        @JavascriptInterface
+        public void requestLocationPermission() {
+            mainHandler.post(() -> requestLocationPermissionInternal());
         }
 
         @JavascriptInterface

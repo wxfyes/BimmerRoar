@@ -153,16 +153,19 @@ public class RoarForegroundService extends Service implements LocationListener, 
     }
 
     private void startLocationUpdates() {
-        if (gpsRegistered || locationManager == null) return;
+        if (locationManager == null) return;
+        boolean gpsEnabled = false;
         try {
+            gpsEnabled = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER);
             // 严格仅订阅高精度纯卫星 GPS_PROVIDER，绝不混入基站 NETWORK_PROVIDER，彻底消除坐标跳变导致油门乱加
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            if (!gpsRegistered && gpsEnabled) {
                 locationManager.requestLocationUpdates(
                         LocationManager.GPS_PROVIDER, 400L, 0f, this, Looper.getMainLooper());
                 gpsRegistered = true;
             }
         } catch (SecurityException | IllegalArgumentException ignored) {
         }
+        MainActivity.dispatchNativeGpsReady(gpsEnabled);
     }
 
     private void stopLocationUpdates() {
