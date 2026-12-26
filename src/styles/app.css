@@ -1287,15 +1287,14 @@ body,
   font-size: 10px;
   font-weight: 700;
   color: var(--car-accent);
-  background: rgba(8, 12, 20, 0.72);
-  backdrop-filter: blur(8px);
+  background: rgba(8, 12, 20, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.14);
   padding: 3px 7px;
   border-radius: 7px;
 }
 
 .car-badge.gold {
-  background: rgba(34, 24, 6, 0.78);
+  background: rgba(34, 24, 6, 0.86);
   border: 1px solid rgba(255, 196, 61, 0.55);
   color: #ffd166;
 }
@@ -1307,8 +1306,7 @@ body,
   padding: 4px 9px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(8, 12, 20, 0.72);
-  backdrop-filter: blur(8px);
+  background: rgba(8, 12, 20, 0.84);
   color: #ffffff;
   font-size: 11px;
   font-weight: 600;

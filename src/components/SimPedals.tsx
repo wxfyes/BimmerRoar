@@ -15,7 +15,7 @@ interface SimPedalsProps {
  * - Pointer Capture + touch-action: none，iOS / Android 单指与双指跟手零冲突；
  * - 右上角齿轮一键打开「模拟踏板设置」调节刹车 G 值与油门最大加速度 G 值。
  */
-export const SimPedals: React.FC<SimPedalsProps> = ({
+export const SimPedals: React.FC<SimPedalsProps> = React.memo(({
   throttle,
   brake,
   onThrottleChange,
@@ -174,4 +174,4 @@ export const SimPedals: React.FC<SimPedalsProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bimmer-roar-v15';
+const CACHE_NAME = 'bimmer-roar-v16';
 const CORE_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/worklets/engine-processor.js'];
 
 self.addEventListener('install', (event) => {
@@ -22,10 +22,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // 页面导航、采样包、AudioWorklet 全部采用 Network-First，彻底杜绝旧音频缓存！
+  // 页面导航、manifest 与 AudioWorklet 走 Network-First；预下载的 WAV 音频与车型图走 Cache-First 秒读！
   if (
     request.mode === 'navigate' ||
-    url.pathname.startsWith('/samples/') ||
+    url.pathname.endsWith('manifest.json') ||
     url.pathname.startsWith('/worklets/')
   ) {
     event.respondWith(

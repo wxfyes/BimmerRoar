@@ -265,6 +265,43 @@ export const App: React.FC = () => {
     };
   }, [settingsOpen, pedalSettingsOpen]);
 
+  // 页面空闲后静默预下载核心音频采样包（放炮 / 195拖拉机 / BMW i3，总计仅 ~1.2MB），实现切车/点火 0ms 秒播！
+  useEffect(() => {
+    if (getNativeIosBridge()) return;
+    const warmUp = () => {
+      const urls = [
+        '/worklets/engine-processor.js?v=8',
+        '/samples/pops/manifest.json',
+        '/samples/tractor_195/manifest.json?v=5',
+        '/samples/tractor_195/starter.wav',
+        '/samples/tractor_195/on_976.wav',
+        '/samples/tractor_195/off_976.wav',
+        '/samples/i3_iconic/manifest.json?v=5'
+      ];
+      urls.forEach((u) => {
+        void fetch(u, { priority: 'low' } as RequestInit).catch(() => {});
+      });
+      void fetch('/samples/pops/manifest.json')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m: { files?: string[] } | null) => {
+          m?.files?.forEach((f) => void fetch(`/samples/pops/${f}`).catch(() => {}));
+        })
+        .catch(() => {});
+      void fetch('/samples/i3_iconic/manifest.json?v=5')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m: { loops?: { file: string }[] } | null) => {
+          m?.loops?.forEach((l) => void fetch(`/samples/i3_iconic/${l.file}?v=5`).catch(() => {}));
+        })
+        .catch(() => {});
+    };
+    const timer = window.setTimeout(() => {
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
+      if (ric) ric(warmUp);
+      else warmUp();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   // 前台恢复 AudioContext（针对 iOS Safari / 切换 App 后自动保活）
   useEffect(() => {
     const onVis = () => {
@@ -483,6 +520,37 @@ export const App: React.FC = () => {
       demoRef.current.triggerAutoPreview();
     },
     [startEngine]
+  );
+
+  const handlePedalThrottle = useCallback(
+    (val: number) => {
+      if (val > 0.01 && !runningRef.current) void startEngine('demo', false);
+      if (val > 0.01) setCruiseSpeed(null);
+      setPedalThrottle(val);
+      demoRef.current.setThrottleValue(val);
+    },
+    [startEngine]
+  );
+
+  const handlePedalBrake = useCallback(
+    (val: number) => {
+      if (val > 0.01 && !runningRef.current) void startEngine('demo', false);
+      if (val > 0.01) setCruiseSpeed(null);
+      setPedalBrake(val);
+      demoRef.current.setBrakeValue(val);
+    },
+    [startEngine]
+  );
+
+  const handleOpenPedalSettings = useCallback(() => {
+    setPedalSettingsOpen(true);
+  }, []);
+
+  const handlePreviewCarSync = useCallback(
+    (car: CarPreset) => {
+      void handlePreviewCar(car);
+    },
+    [handlePreviewCar]
   );
 
   // 键盘油门/刹车与左右切车支持（桌面与车机浏览器操作极度顺手）
@@ -1017,31 +1085,21 @@ export const App: React.FC = () => {
                 <SimPedals
                   throttle={pedalThrottle}
                   brake={pedalBrake}
-                  onThrottleChange={(val) => {
-                    if (val > 0.01 && !running) void startEngine('demo', false);
-                    if (val > 0.01) setCruiseSpeed(null);
-                    setPedalThrottle(val);
-                    demoRef.current.setThrottleValue(val);
-                  }}
-                  onBrakeChange={(val) => {
-                    if (val > 0.01 && !running) void startEngine('demo', false);
-                    if (val > 0.01) setCruiseSpeed(null);
-                    setPedalBrake(val);
-                    demoRef.current.setBrakeValue(val);
-                  }}
-                  onOpenSettings={() => setPedalSettingsOpen(true)}
+                  onThrottleChange={handlePedalThrottle}
+                  onBrakeChange={handlePedalBrake}
+                  onOpenSettings={handleOpenPedalSettings}
                 />
               </div>
             )}
           </div>
         </section>
 
-        {/* 横向图片卡片滑动声浪车库 */}
+        {/* 横向图片卡片滑动声浪车库（React.memo 隔离，30fps 仪表刷新零重绘！） */}
         <CarCarousel
           cars={CAR_PRESETS}
           selectedId={carId}
           onSelect={setCarId}
-          onPreview={(car) => void handlePreviewCar(car)}
+          onPreview={handlePreviewCarSync}
         />
       </main>
 

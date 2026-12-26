@@ -19,7 +19,7 @@ const GROUP_TABS: { id: GroupFilter; label: string }[] = [
   { id: 'special', label: '特色整活' }
 ];
 
-export const CarCarousel: React.FC<Props> = ({ cars, selectedId, onSelect, onPreview }) => {
+export const CarCarousel: React.FC<Props> = React.memo(({ cars, selectedId, onSelect, onPreview }) => {
   const [group, setGroup] = useState<GroupFilter>('all');
   const trackRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -169,4 +169,4 @@ export const CarCarousel: React.FC<Props> = ({ cars, selectedId, onSelect, onPre
       </div>
     </section>
   );
-};
+});
