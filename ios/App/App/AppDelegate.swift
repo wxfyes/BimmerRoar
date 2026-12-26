@@ -2,6 +2,7 @@ import UIKit
 import AVFoundation
 import CoreLocation
 import CoreMotion
+import CryptoKit
 import WebKit
 import Capacitor
 
@@ -47,6 +48,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     // WKWebView 原生音频桥接状态
     private let bridgeMessageName = "bimmerNative"
     private weak var attachedWebView: WKWebView?
+    private var otaStartupApplied = false
 
     // CarPlay 路由监测状态（零 Entitlement，无线/有线 CarPlay 全支持）
     private var isCarPlayConnected = false
@@ -313,6 +315,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
 
             if self.attachedWebView === webView { return }
 
+            // 首次挂载时检查是否存在已通过校验的 OTA 热更目录（带防变砖自动回滚）
+            if !self.otaStartupApplied {
+                self.otaStartupApplied = true
+                if let otaDir = BimmerOtaUpdater.resolveStartupBasePath() {
+                    if rootVC.getServerBasePath() != otaDir {
+                        rootVC.setServerBasePath(path: otaDir)
+                    }
+                }
+            }
+
             let ucc = webView.configuration.userContentController
             ucc.removeScriptMessageHandler(forName: self.bridgeMessageName)
             ucc.add(WeakScriptMessageHandler(delegate: self), name: self.bridgeMessageName)
@@ -538,6 +550,40 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
             let strength = Float(asDouble(body["strength"], 0.45))
             NativeRoarEngine.shared.playShiftThump(strength: strength)
 
+        case "otaInfo":
+            let info = BimmerOtaUpdater.currentInfo()
+            if let data = try? JSONSerialization.data(withJSONObject: info),
+               let json = String(data: data, encoding: .utf8) {
+                evalInWebView("window.__onOtaEvent && window.__onOtaEvent({type:'info',data:\(json)});")
+            }
+
+        case "otaConfirmReady":
+            BimmerOtaUpdater.confirmReady()
+
+        case "otaApply":
+            let urlStr = (body["url"] as? String) ?? ""
+            let version = (body["version"] as? String) ?? ""
+            let sha256 = (body["sha256"] as? String) ?? ""
+            BimmerOtaUpdater.downloadAndInstall(
+                bundleUrl: urlStr,
+                targetVersion: version,
+                expectedSha256: sha256,
+                onProgress: { [weak self] stage, pct in
+                    self?.evalInWebView("window.__onOtaEvent && window.__onOtaEvent({type:'progress',stage:'\(stage)',percent:\(pct)});")
+                },
+                onSuccess: { [weak self] _, dirPath in
+                    DispatchQueue.main.async {
+                        if let rootVC = self?.window?.rootViewController as? CAPBridgeViewController {
+                            rootVC.setServerBasePath(path: dirPath)
+                        }
+                    }
+                },
+                onError: { [weak self] msg in
+                    let safe = msg.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+                    self?.evalInWebView("window.__onOtaEvent && window.__onOtaEvent({type:'error',message:'\(safe)'});")
+                }
+            )
+
         default:
             break
         }
@@ -750,5 +796,211 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
 
     func application(_ application: UIApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void) -> Bool {
         return ApplicationDelegateProxy.shared.application(application, continue: userActivity, restorationHandler: restorationHandler)
+    }
+}
+
+// MARK: - iOS 零依赖 OTA 热更新器（BRP1 + RFC1951 raw deflate + CryptoKit SHA-256 + 防变砖回滚）
+private enum BimmerOtaUpdater {
+    static let builtNativeVersion = "1.9.2"
+    private static let keyActiveDir = "bimmer_ota_active_dir"
+    private static let keyActiveVer = "bimmer_ota_active_ver"
+    private static let keyPendingBoot = "bimmer_ota_pending_boot"
+    private static let keyNativeVer = "bimmer_ota_native_ver"
+
+    private static var bundlesRoot: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return appSupport.appendingPathComponent("bimmer_ota_bundles", isDirectory: true)
+    }
+
+    static func currentInfo() -> [String: Any] {
+        let otaVer = UserDefaults.standard.string(forKey: keyActiveVer) ?? ""
+        return [
+            "nativeVersion": builtNativeVersion,
+            "otaVersion": otaVer,
+            "platform": "ios"
+        ]
+    }
+
+    static func resolveStartupBasePath() -> String? {
+        let ud = UserDefaults.standard
+        let savedNative = ud.string(forKey: keyNativeVer) ?? ""
+        if savedNative != builtNativeVersion {
+            clearAllOta()
+            ud.set(builtNativeVersion, forKey: keyNativeVer)
+            return nil
+        }
+
+        if ud.bool(forKey: keyPendingBoot) {
+            clearAllOta()
+            return nil
+        }
+
+        if let activeDir = ud.string(forKey: keyActiveDir), !activeDir.isEmpty {
+            let indexUrl = URL(fileURLWithPath: activeDir, isDirectory: true).appendingPathComponent("index.html")
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: indexUrl.path),
+               let size = attrs[.size] as? NSNumber, size.intValue > 64 {
+                ud.set(true, forKey: keyPendingBoot)
+                return activeDir
+            }
+            clearAllOta()
+        }
+        return nil
+    }
+
+    static func confirmReady() {
+        let ud = UserDefaults.standard
+        ud.set(false, forKey: keyPendingBoot)
+        let activeDir = ud.string(forKey: keyActiveDir) ?? ""
+        if let items = try? FileManager.default.contentsOfDirectory(at: bundlesRoot, includingPropertiesForKeys: nil) {
+            for item in items where item.path != activeDir {
+                try? FileManager.default.removeItem(at: item)
+            }
+        }
+    }
+
+    static func clearAllOta() {
+        let ud = UserDefaults.standard
+        ud.removeObject(forKey: keyActiveDir)
+        ud.removeObject(forKey: keyActiveVer)
+        ud.set(false, forKey: keyPendingBoot)
+        ud.set(builtNativeVersion, forKey: keyNativeVer)
+        try? FileManager.default.removeItem(at: bundlesRoot)
+    }
+
+    static func downloadAndInstall(
+        bundleUrl: String,
+        targetVersion: String,
+        expectedSha256: String,
+        onProgress: @escaping (String, Int) -> Void,
+        onSuccess: @escaping (String, String) -> Void,
+        onError: @escaping (String) -> Void
+    ) {
+        guard let url = URL(string: bundleUrl) else {
+            onError("更新包地址无效")
+            return
+        }
+        onProgress("downloading", 10)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            if let error = error {
+                onError("下载失败：\(error.localizedDescription)")
+                return
+            }
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                onError("更新包下载失败（HTTP \(http.statusCode)）")
+                return
+            }
+            guard let compressed = data, compressed.count >= 16 else {
+                onError("更新包为空或损坏")
+                return
+            }
+
+            onProgress("downloading", 65)
+            let trimmedSha = expectedSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !trimmedSha.isEmpty {
+                let digest = SHA256.hash(data: compressed)
+                let actual = digest.map { String(format: "%02x", $0) }.joined()
+                if actual != trimmedSha {
+                    onError("更新包完整性校验失败，请重试")
+                    return
+                }
+            }
+
+            onProgress("extracting", 80)
+            let rawArchive: Data
+            do {
+                rawArchive = try (compressed as NSData).decompressed(using: .zlib) as Data
+            } catch {
+                onError("更新包解压失败，请重试")
+                return
+            }
+
+            let safeVer = targetVersion.replacingOccurrences(of: "[^a-zA-Z0-9._-]", with: "_", options: .regularExpression)
+            let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+            let targetDir = bundlesRoot.appendingPathComponent("\(safeVer)_\(stamp)", isDirectory: true)
+            let fm = FileManager.default
+
+            do {
+                try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+                guard rawArchive.count >= 8,
+                      rawArchive[0] == 0x42, rawArchive[1] == 0x52, rawArchive[2] == 0x50, rawArchive[3] == 0x31 else {
+                    try? fm.removeItem(at: targetDir)
+                    onError("更新包格式异常（非 BRP1）")
+                    return
+                }
+                let fileCount = readUInt32BE(rawArchive, offset: 4)
+                if fileCount == 0 || fileCount > 5000 {
+                    try? fm.removeItem(at: targetDir)
+                    onError("更新包文件清单异常")
+                    return
+                }
+
+                var cursor = 8
+                let rootPath = targetDir.standardizedFileURL.path + "/"
+                for _ in 0..<fileCount {
+                    guard cursor + 2 <= rawArchive.count else {
+                        throw NSError(domain: "BimmerOTA", code: 1)
+                    }
+                    let pathLen = Int(readUInt16BE(rawArchive, offset: cursor))
+                    cursor += 2
+                    guard cursor + pathLen + 4 <= rawArchive.count else {
+                        throw NSError(domain: "BimmerOTA", code: 2)
+                    }
+                    let pathSlice = rawArchive.subdata(in: cursor..<(cursor + pathLen))
+                    cursor += pathLen
+                    guard let relPath = String(data: pathSlice, encoding: .utf8),
+                          !relPath.contains(".."), !relPath.hasPrefix("/"), !relPath.hasPrefix("\\") else {
+                        throw NSError(domain: "BimmerOTA", code: 3)
+                    }
+                    let fileLen = Int(readUInt32BE(rawArchive, offset: cursor))
+                    cursor += 4
+                    guard fileLen >= 0, cursor + fileLen <= rawArchive.count else {
+                        throw NSError(domain: "BimmerOTA", code: 4)
+                    }
+                    let outFile = targetDir.appendingPathComponent(relPath).standardizedFileURL
+                    guard outFile.path.hasPrefix(rootPath) else {
+                        throw NSError(domain: "BimmerOTA", code: 5)
+                    }
+                    try fm.createDirectory(at: outFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    let fileBytes = rawArchive.subdata(in: cursor..<(cursor + fileLen))
+                    cursor += fileLen
+                    try fileBytes.write(to: outFile, options: .atomic)
+                }
+
+                let indexUrl = targetDir.appendingPathComponent("index.html")
+                guard fm.fileExists(atPath: indexUrl.path) else {
+                    try? fm.removeItem(at: targetDir)
+                    onError("热更包缺少入口页面，已保留当前版本")
+                    return
+                }
+
+                onProgress("applying", 96)
+                let ud = UserDefaults.standard
+                ud.set(targetDir.path, forKey: keyActiveDir)
+                ud.set(targetVersion, forKey: keyActiveVer)
+                ud.set(true, forKey: keyPendingBoot)
+                ud.set(builtNativeVersion, forKey: keyNativeVer)
+
+                onProgress("done", 100)
+                onSuccess(targetVersion, targetDir.path)
+            } catch {
+                try? fm.removeItem(at: targetDir)
+                onError("热更解包异常，已保持当前版本")
+            }
+        }.resume()
+    }
+
+    private static func readUInt16BE(_ data: Data, offset: Int) -> UInt16 {
+        return (UInt16(data[offset]) << 8) | UInt16(data[offset + 1])
+    }
+
+    private static func readUInt32BE(_ data: Data, offset: Int) -> UInt32 {
+        return (UInt32(data[offset]) << 24)
+            | (UInt32(data[offset + 1]) << 16)
+            | (UInt32(data[offset + 2]) << 8)
+            | UInt32(data[offset + 3])
     }
 }

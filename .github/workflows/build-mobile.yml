@@ -32,7 +32,7 @@ jobs:
       - name: Build web & sync iOS
         run: |
           npm ci
-          npm run build
+          SKIP_OTA_BUNDLE=1 npm run build
           npx cap copy ios
 
       - name: Install CocoaPods dependencies
@@ -94,7 +94,7 @@ jobs:
       - name: Build web & sync Android
         run: |
           npm ci
-          npm run build
+          SKIP_OTA_BUNDLE=1 npm run build
           npx cap sync android
 
       - name: Build Android APK

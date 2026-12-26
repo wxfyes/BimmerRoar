@@ -2,13 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bluetooth,
   Crown,
+  Download,
   Flame,
   Gauge,
   Maximize2,
   Minimize2,
-  Moon,
   Navigation,
   Power,
+  RefreshCw,
   Settings,
   Volume2,
   X
@@ -34,6 +35,7 @@ import {
   isCarUnlocked,
   isFeatureUnlocked,
   isLocalDevEnvironment,
+  isNativeAppShell,
   loadAccessState,
   redeemCardCode,
   resolveApiUrl,
@@ -42,6 +44,14 @@ import {
   type AccessState,
   type RemoteMonetizationConfig
 } from './monetization/accessManager';
+import {
+  APP_WEB_VERSION,
+  checkAppUpdate,
+  confirmOtaBootReady,
+  formatBytesMb,
+  startNativeOtaInstall,
+  type UpdateCheckResult
+} from './monetization/otaManager';
 import { VirtualGearbox } from './physics/VirtualGearbox';
 import { CAR_PRESETS } from './presets/cars';
 import { BleObdTelemetry } from './telemetry/BleObdTelemetry';
@@ -134,8 +144,11 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pedalSettingsOpen, setPedalSettingsOpen] = useState(false);
   const [pedalConfig, setPedalConfig] = useState<PedalConfig>(() => loadSavedPedalConfig());
-  const [blackoutMode, setBlackoutMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateModal, setUpdateModal] = useState<Exclude<UpdateCheckResult, { kind: 'up_to_date' } | { kind: 'error' }> | null>(null);
+  const [otaProgress, setOtaProgress] = useState<{ stage: string; percent: number } | null>(null);
+  const [otaError, setOtaError] = useState<string | null>(null);
   const [statusText, setStatusText] = useState('演示模式就绪（点击点火开关体验）');
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [popFlash, setPopFlash] = useState(false);
@@ -172,8 +185,9 @@ export const App: React.FC = () => {
 
   const accessSummary = getAccessSummary(accessState, monetizationCfg);
 
-  // 静默拉取云端热控配置 + 同步本机建档与好友助力到账奖励（失败静默回退，0 阻塞）
+  // 静默拉取云端热控配置 + 同步本机建档与好友助力到账奖励 + OTA 启动健康确认与静默版本检查
   useEffect(() => {
+    confirmOtaBootReady();
     void fetchRemoteConfig().then((remote) => {
       setMonetizationCfg(remote);
     });
@@ -184,6 +198,14 @@ export const App: React.FC = () => {
         setErrorToast(`🎉 已有 ${res.newInvites} 位车友通过你的邀请加入，已自动加赠 ${res.newInvites * monetizationCfg.inviteBonusDays} 天！`);
       }
     });
+    const otaTimer = window.setTimeout(() => {
+      void checkAppUpdate().then((res) => {
+        if (res.kind === 'ota' || res.kind === 'native') {
+          setUpdateModal(res);
+        }
+      });
+    }, 2500);
+    return () => window.clearTimeout(otaTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -356,14 +378,14 @@ export const App: React.FC = () => {
 
   // 弹窗打开时锁定底层页面滚动，避免 iOS WKWebView 背后滚动造成 fixed 弹窗命中偏移
   useEffect(() => {
-    const anyModal = settingsOpen || pedalSettingsOpen || unlockModalOpen;
+    const anyModal = settingsOpen || pedalSettingsOpen || unlockModalOpen || Boolean(updateModal);
     if (!anyModal) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prev;
     };
-  }, [settingsOpen, pedalSettingsOpen, unlockModalOpen]);
+  }, [settingsOpen, pedalSettingsOpen, unlockModalOpen, updateModal]);
 
   // 页面空闲后静默预下载核心音频采样包（放炮 / 195拖拉机 / BMW i3，总计仅 ~1.2MB），实现切车/点火 0ms 秒播！
   useEffect(() => {
@@ -1111,6 +1133,55 @@ export const App: React.FC = () => {
     }
   }, [driveMode, preset.id, settings.volume, showToast]);
 
+  const handleManualCheckUpdate = useCallback(async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setOtaError(null);
+    const res = await checkAppUpdate();
+    setCheckingUpdate(false);
+    if (res.kind === 'up_to_date') {
+      showToast(`当前已是最新版本（v${APP_WEB_VERSION}）`);
+      return;
+    }
+    if (res.kind === 'error') {
+      showToast(res.message);
+      return;
+    }
+    setSettingsOpen(false);
+    setUpdateModal(res);
+  }, [checkingUpdate, showToast]);
+
+  const handleConfirmUpdateAction = useCallback(() => {
+    if (!updateModal) return;
+    if (updateModal.kind === 'web_reload') {
+      window.location.reload();
+      return;
+    }
+    if (updateModal.kind === 'native') {
+      if (updateModal.remote.nativeDownloadUrl) {
+        window.open(updateModal.remote.nativeDownloadUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        showToast(`请私信抖音 ${updateModal.remote.contactDouyin || '364457908'} 获取最新原生安装包`);
+      }
+      return;
+    }
+    // 免重装原生 OTA 热更新
+    setOtaError(null);
+    setOtaProgress({ stage: 'downloading', percent: 8 });
+    const started = startNativeOtaInstall(updateModal.remote, (ev) => {
+      if (ev.type === 'progress') {
+        setOtaProgress({ stage: ev.stage || 'downloading', percent: ev.percent ?? 10 });
+      } else if (ev.type === 'error') {
+        setOtaProgress(null);
+        setOtaError(ev.message || '更新失败，请稍后重试');
+      }
+    });
+    if (!started) {
+      setOtaProgress(null);
+      setOtaError('当前客户端不支持内置热更，请下载最新安装包');
+    }
+  }, [showToast, updateModal]);
+
   const toggleFullscreen = useCallback(async () => {
     try {
       if (!document.fullscreenElement) {
@@ -1153,28 +1224,21 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setBlackoutMode(true)}
-            aria-label="暗黑息屏驾驶"
-            title="暗黑息屏省电模式"
-          >
-            <Moon size={18} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
             onClick={() => setSettingsOpen(true)}
             aria-label="声浪与传感器设置"
           >
             <Settings size={19} />
           </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={toggleFullscreen}
-            aria-label="全屏"
-          >
-            {isFullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}
-          </button>
+          {!isNativeAppShell() && (
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={toggleFullscreen}
+              aria-label="全屏"
+            >
+              {isFullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}
+            </button>
+          )}
         </div>
       </header>
 
@@ -1632,6 +1696,22 @@ export const App: React.FC = () => {
                     }}
                   />
                 </label>
+
+                <div className="ota-update-card">
+                  <div>
+                    <strong>软件版本更新通道（当前 v{APP_WEB_VERSION}）</strong>
+                    <small>支持免卸载免重装一键热更新声浪、车型与界面</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="unlock-chip-btn"
+                    disabled={checkingUpdate}
+                    onClick={() => void handleManualCheckUpdate()}
+                  >
+                    <RefreshCw size={13} />
+                    {checkingUpdate ? '检查中…' : '检查更新'}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1732,15 +1812,89 @@ export const App: React.FC = () => {
         onPreviewCar={handlePreviewCarSync}
       />
 
-      {/* OLED 纯黑极暗省电驾驶遮罩（防夜间刺眼且永不中断后台同步） */}
-      {blackoutMode && (
-        <div className="blackout-overlay" onClick={() => setBlackoutMode(false)}>
-          <div className="blackout-hud">
-            <div className="blackout-speed">{Math.round(snap.speedKmh)}</div>
-            <div className="blackout-meta">
-              {preset.kind === 'ev-jet' ? 'EV' : `M${snap.gear}`} · {Math.round(snap.rpm)} RPM
+      {/* 免重装 OTA 热更新 / 原生大版本更新弹窗 */}
+      {updateModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!otaProgress) setUpdateModal(null);
+          }}
+        >
+          <div className="modal-sheet unlock-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">
+                <Download size={18} color="#38bdf8" />
+                <h3>
+                  {updateModal.kind === 'native'
+                    ? `发现大版本 v${updateModal.remote.latestNativeVersion}`
+                    : `发现新版本 v${updateModal.remote.webVersion}`}
+                </h3>
+              </div>
+              {!otaProgress && (
+                <button type="button" className="icon-btn" onClick={() => setUpdateModal(null)} aria-label="关闭">
+                  <X size={18} />
+                </button>
+              )}
             </div>
-            <div className="blackout-tip">暗黑省电驾驶中 · 轻触屏幕任意位置退出</div>
+
+            <div className="modal-body">
+              <div className="unlock-status-banner active">
+                <div>
+                  <div className="unlock-status-title">
+                    <span>
+                      当前 v{updateModal.currentVersion} → 最新 v
+                      {updateModal.kind === 'native'
+                        ? updateModal.remote.latestNativeVersion
+                        : updateModal.remote.webVersion}
+                    </span>
+                  </div>
+                  <div className="unlock-status-sub">
+                    {updateModal.kind === 'ota'
+                      ? `免卸载免重装 · 仅 ${formatBytesMb(updateModal.remote.size)} · 完成后自动无感切换`
+                      : updateModal.kind === 'web_reload'
+                        ? '刷新页面即可立即应用最新版声浪与界面'
+                        : '本次包含底层内核升级，请下载覆盖安装最新客户端'}
+                  </div>
+                </div>
+              </div>
+
+              <p className="ota-modal-notes">{updateModal.remote.notes || '声浪调校与驾驶舱体验优化'}</p>
+
+              {otaError && <div className="unlock-feedback err">{otaError}</div>}
+
+              {otaProgress ? (
+                <div className="ota-progress-box">
+                  <div className="ota-progress-label">
+                    <span>
+                      {otaProgress.stage === 'extracting'
+                        ? '正在校验并解压热更包…'
+                        : otaProgress.stage === 'applying' || otaProgress.stage === 'done'
+                          ? '安装完成，正在无感重启驾驶舱…'
+                          : '正在高速下载更新包…'}
+                    </span>
+                    <strong>{otaProgress.percent}%</strong>
+                  </div>
+                  <div className="ad-sim-progress">
+                    <div className="ad-sim-progress-fill" style={{ width: `${otaProgress.percent}%` }} />
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="app-download-btn ready"
+                  onClick={handleConfirmUpdateAction}
+                >
+                  <Download size={15} />
+                  <span>
+                    {updateModal.kind === 'ota'
+                      ? `立即一键热更新（${formatBytesMb(updateModal.remote.size)}）`
+                      : updateModal.kind === 'web_reload'
+                        ? '立即刷新应用新版'
+                        : '前往下载最新客户端'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -65,6 +65,12 @@ public class MainActivity extends BridgeActivity {
             webView.addJavascriptInterface(new AndroidRoarBridge(), "BimmerAndroid");
         }
 
+        // 若本地已有通过校验的 OTA 热更包，则自动切换至热更目录（带防变砖回滚）
+        String otaBasePath = OtaUpdater.resolveStartupBasePath(this);
+        if (otaBasePath != null && getBridge() != null) {
+            getBridge().setServerBasePath(otaBasePath);
+        }
+
         setupAudioRouteMonitor();
     }
 
@@ -405,6 +411,57 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void requestLocationPermission() {
             mainHandler.post(() -> requestLocationPermissionInternal());
+        }
+
+        @JavascriptInterface
+        public String getOtaInfo() {
+            String otaVer = OtaUpdater.getCurrentOtaVersion(MainActivity.this);
+            return String.format(
+                    Locale.US,
+                    "{\"nativeVersion\":\"%s\",\"otaVersion\":\"%s\",\"platform\":\"android\"}",
+                    escapeJs(OtaUpdater.BUILT_NATIVE_VERSION),
+                    escapeJs(otaVer)
+            );
+        }
+
+        @JavascriptInterface
+        public void confirmOtaReady() {
+            OtaUpdater.confirmReady(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void applyOtaUpdate(String bundleUrl, String version, String sha256) {
+            OtaUpdater.downloadAndInstall(MainActivity.this, bundleUrl, version, sha256, new OtaUpdater.Callback() {
+                @Override
+                public void onProgress(String stage, int percent) {
+                    String js = String.format(
+                            Locale.US,
+                            "window.__onOtaEvent&&window.__onOtaEvent({type:'progress',stage:'%s',percent:%d});",
+                            escapeJs(stage),
+                            percent
+                    );
+                    evalJs(js);
+                }
+
+                @Override
+                public void onSuccess(String ver, String dirPath) {
+                    mainHandler.post(() -> {
+                        if (getBridge() != null) {
+                            getBridge().setServerBasePath(dirPath);
+                        }
+                    });
+                }
+
+                @Override
+                public void onError(String message) {
+                    String js = String.format(
+                            Locale.US,
+                            "window.__onOtaEvent&&window.__onOtaEvent({type:'error',message:'%s'});",
+                            escapeJs(message)
+                    );
+                    evalJs(js);
+                }
+            });
         }
 
         @JavascriptInterface

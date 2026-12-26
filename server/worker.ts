@@ -20,7 +20,10 @@ export interface Env {
   MONETIZATION_ENABLED?: string; // 'true' | 'false'（iOS 提审期间可一键关掉商业锁！）
   FREE_CARS?: string; // 逗号分隔，如 'bmw-m4,bmw-i3-iconic,golf-gti'
   CONTACT_DOUYIN?: string; // 获取卡密与车友合作抖音号，默认 364457908
-  APP_DOWNLOAD_URL?: string; // 预留原生 App 下载页链接（空则前端显示「即将开放下载」）
+  APP_DOWNLOAD_URL?: string; // 预留原生 App 下载页链接（蓝奏云/123云盘）
+  LATEST_NATIVE_VERSION?: string; // 原生底包最新版本号（改动 Java/Swift 时在后台更新）
+  MIN_NATIVE_VERSION?: string; // 要求最低原生底包版本号
+  UPDATE_NOTES?: string; // 可选云端热控更新说明
   ANNOUNCEMENT?: string;
 }
 
@@ -90,6 +93,41 @@ export default {
         contactDouyin: env.CONTACT_DOUYIN || '364457908',
         appDownloadUrl: env.APP_DOWNLOAD_URL || '',
         announcement: env.ANNOUNCEMENT || ''
+      });
+    }
+
+    // 1.5 软件版本与 OTA 热更新清单（免重装热更新 + 原生大版本引导）
+    if (path === '/api/version' && request.method === 'GET') {
+      let manifest: Record<string, unknown> = {
+        version: '1.9.2',
+        minNativeVersion: '1.9.2',
+        bundlePath: '/ota/bundle.brp',
+        size: 0,
+        sha256: '',
+        notes: '最新声浪与体验优化'
+      };
+      if (env.ASSETS) {
+        try {
+          const mRes = await env.ASSETS.fetch(new Request(new URL('/ota/manifest.json', request.url)));
+          if (mRes.ok) {
+            manifest = (await mRes.json()) as Record<string, unknown>;
+          }
+        } catch {
+          // 忽略，使用兜底
+        }
+      }
+      const origin = url.origin;
+      const bundlePath = String(manifest.bundlePath || '/ota/bundle.brp');
+      return jsonRes({
+        webVersion: String(manifest.version || '1.9.2'),
+        minNativeVersion: env.MIN_NATIVE_VERSION || String(manifest.minNativeVersion || '1.9.2'),
+        latestNativeVersion: env.LATEST_NATIVE_VERSION || String(manifest.minNativeVersion || '1.9.2'),
+        bundleUrl: bundlePath.startsWith('http') ? bundlePath : `${origin}${bundlePath}`,
+        size: Number(manifest.size || 0),
+        sha256: String(manifest.sha256 || ''),
+        notes: env.UPDATE_NOTES || String(manifest.notes || '最新声浪与体验优化'),
+        nativeDownloadUrl: env.APP_DOWNLOAD_URL || '',
+        contactDouyin: env.CONTACT_DOUYIN || '364457908'
       });
     }
 
