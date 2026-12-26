@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bluetooth,
+  Crown,
   Flame,
   Gauge,
   Maximize2,
@@ -22,6 +23,24 @@ import { CarCarousel } from './components/CarCarousel';
 import { MClusterGauge } from './components/MClusterGauge';
 import { SimPedals } from './components/SimPedals';
 import { TouchSlider } from './components/TouchSlider';
+import { UnlockModal } from './components/UnlockModal';
+import {
+  applyInviteCode,
+  DEFAULT_MONETIZATION_CONFIG,
+  fetchRemoteConfig,
+  getAccessSummary,
+  grantAdReward,
+  hasNativeRewardedAdSdk,
+  isCarUnlocked,
+  isFeatureUnlocked,
+  isLocalDevEnvironment,
+  loadAccessState,
+  redeemCardCode,
+  saveAccessState,
+  syncDeviceWithCloud,
+  type AccessState,
+  type RemoteMonetizationConfig
+} from './monetization/accessManager';
 import { VirtualGearbox } from './physics/VirtualGearbox';
 import { CAR_PRESETS } from './presets/cars';
 import { BleObdTelemetry } from './telemetry/BleObdTelemetry';
@@ -141,6 +160,84 @@ export const App: React.FC = () => {
 
   const [snap, setSnap] = useState<GearboxSnapshot>(INITIAL_SNAP);
 
+  // 商业化权限状态（激励视频广告解锁为主 + 新客 48h 体验 + 卡密免广告 + 邀请裂变）
+  const [monetizationCfg, setMonetizationCfg] = useState<RemoteMonetizationConfig>(DEFAULT_MONETIZATION_CONFIG);
+  const [accessState, setAccessState] = useState<AccessState>(() => loadAccessState(DEFAULT_MONETIZATION_CONFIG));
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [unlockTargetCar, setUnlockTargetCar] = useState<CarPreset | null>(null);
+  const [unlockReason, setUnlockReason] = useState<string | null>(null);
+  const previewTimerRef = useRef<number | null>(null);
+  const lastUnlockedCarRef = useRef<string>(carId);
+
+  const accessSummary = getAccessSummary(accessState, monetizationCfg);
+
+  // 静默拉取云端热控配置 + 同步本机建档与好友助力到账奖励（失败静默回退，0 阻塞）
+  useEffect(() => {
+    void fetchRemoteConfig().then((remote) => {
+      setMonetizationCfg(remote);
+    });
+    void syncDeviceWithCloud(accessState).then((res) => {
+      if (!res.synced) return;
+      setAccessState(res.state);
+      if (res.newInvites > 0) {
+        setErrorToast(`🎉 已有 ${res.newInvites} 位车友通过你的邀请加入，已自动加赠 ${res.newInvites * monetizationCfg.inviteBonusDays} 天！`);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 每次打开通行证弹窗时自动静默刷新一次云端邀请到账状态
+  useEffect(() => {
+    if (!unlockModalOpen) return;
+    void syncDeviceWithCloud(accessState).then((res) => {
+      if (!res.synced) return;
+      setAccessState(res.state);
+      if (res.newInvites > 0) {
+        setErrorToast(`🎉 新到账 ${res.newInvites} 位车友邀请奖励（+${res.newInvites * monetizationCfg.inviteBonusDays} 天）！`);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unlockModalOpen]);
+
+  // 自动识别分享链接中的 ?inv=BRXXXX 邀请码，好友点开链接即可一键自动领取 3 天，无需手动抄码
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const inv = (params.get('inv') || '').trim().toUpperCase();
+    if (!/^BR[A-Z0-9]{4}$/.test(inv)) return;
+    // 先清理 URL 参数保持地址栏整洁
+    params.delete('inv');
+    const cleanQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState(null, '', cleanUrl);
+
+    if (accessState.invitedByCode || inv === accessState.myInviteCode) return;
+    void applyInviteCode(inv, accessState, monetizationCfg).then((res) => {
+      if (res.ok) {
+        setAccessState(res.state);
+        setErrorToast(`通过好友邀请（${inv}）进入，已自动获赠 ${monetizationCfg.inviteBonusDays} 天全车解锁！`);
+      }
+    });
+    // 仅首次挂载解析 URL 参数
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 每分钟刷新一次倒计时显示，确保通行证到期状态实时准确
+  const [, setAccessTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setAccessTick((v) => v + 1), 60000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  // 清理 15s 试听定时器
+  useEffect(() => {
+    return () => {
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+      }
+    };
+  }, []);
+
   const preset: CarPreset = CAR_PRESETS.find((c) => c.id === carId) || CAR_PRESETS[0];
 
   const audioRef = useRef<EngineAudio | null>(null);
@@ -258,14 +355,14 @@ export const App: React.FC = () => {
 
   // 弹窗打开时锁定底层页面滚动，避免 iOS WKWebView 背后滚动造成 fixed 弹窗命中偏移
   useEffect(() => {
-    const anyModal = settingsOpen || pedalSettingsOpen;
+    const anyModal = settingsOpen || pedalSettingsOpen || unlockModalOpen;
     if (!anyModal) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prev;
     };
-  }, [settingsOpen, pedalSettingsOpen]);
+  }, [settingsOpen, pedalSettingsOpen, unlockModalOpen]);
 
   // 页面空闲后静默预下载核心音频采样包（放炮 / 195拖拉机 / BMW i3，总计仅 ~1.2MB），实现切车/点火 0ms 秒播！
   useEffect(() => {
@@ -518,20 +615,161 @@ export const App: React.FC = () => {
     [startEngine]
   );
 
-  // 一键 4.2 秒拉转回火试听
+  // 选车权限校验：已解锁直接切车；未解锁弹出激励广告解锁通行证弹窗
+  const handleSelectCar = useCallback(
+    (nextId: string) => {
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+      if (isCarUnlocked(nextId, accessState, monetizationCfg)) {
+        lastUnlockedCarRef.current = nextId;
+        setCarId(nextId);
+        return;
+      }
+      const target = CAR_PRESETS.find((c) => c.id === nextId) || null;
+      setUnlockTargetCar(target);
+      setUnlockReason(
+        target
+          ? hasNativeRewardedAdSdk()
+            ? `「${target.name}」为尊享车型，看 1 条激励视频即可解锁全部 27 台车 ${monetizationCfg.adPassHours} 小时`
+            : `「${target.name}」为尊享车型，邀请车友立领 ${monetizationCfg.inviteBonusDays} 天全车解锁，或使用 VIP 卡密激活`
+          : null
+      );
+      setUnlockModalOpen(true);
+    },
+    [accessState, monetizationCfg]
+  );
+
+  // 一键试听（已解锁车无限试听；未解锁车免费试听 15 秒，结束后优雅弹出解锁通行证！）
   const handlePreviewCar = useCallback(
     async (car: CarPreset) => {
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+      const unlocked = isCarUnlocked(car.id, accessState, monetizationCfg);
+      if (unlocked) {
+        lastUnlockedCarRef.current = car.id;
+      } else {
+        showToast(
+          hasNativeRewardedAdSdk()
+            ? `正在免费试听「${car.name}」15 秒，听爽后看 1 条广告解锁全车库 24h`
+            : `正在免费试听「${car.name}」15 秒，听爽后邀请车友或激活卡密解锁全车库`
+        );
+      }
+
       setCarId(car.id);
       setSourceType('demo');
       if (!runningRef.current) {
-        await startEngine('demo', false);
+        await startEngine('demo', true);
       } else if (activeProviderRef.current.type !== 'demo') {
-        await startEngine('demo', false);
+        await startEngine('demo', true);
+      } else {
+        audioRef.current?.playStarter();
       }
-      demoRef.current.triggerAutoPreview();
+      window.setTimeout(() => {
+        demoRef.current.triggerAutoPreview();
+      }, 1200);
+
+      if (!unlocked) {
+        previewTimerRef.current = window.setTimeout(() => {
+          previewTimerRef.current = null;
+          const fallbackId = isCarUnlocked(lastUnlockedCarRef.current, accessState, monetizationCfg)
+            ? lastUnlockedCarRef.current
+            : monetizationCfg.freeCarIds[0] || CAR_PRESETS[0].id;
+          setCarId(fallbackId);
+          setUnlockTargetCar(car);
+          setUnlockReason(
+            hasNativeRewardedAdSdk()
+              ? `「${car.name}」15 秒试听已结束，看 1 条激励视频即可畅玩全部 27 台车 ${monetizationCfg.adPassHours} 小时！`
+              : `「${car.name}」15 秒试听已结束，分享给车友双方各领 ${monetizationCfg.inviteBonusDays} 天，或输入 VIP 卡密畅玩全车库！`
+          );
+          setUnlockModalOpen(true);
+        }, 15000);
+      }
     },
-    [startEngine]
+    [accessState, monetizationCfg, showToast, startEngine]
   );
+
+  const handleRewardEarned = useCallback(
+    (rewardType: 'pass_24h' | 'pass_72h' | 'pops_7d' | 'obd_7d') => {
+      const res = grantAdReward(accessState, rewardType, monetizationCfg);
+      if (!res.ok) {
+        showToast(res.message);
+        return { ok: false, message: res.message };
+      }
+      setAccessState(res.state);
+      // 同步上报云端记录（静默不阻塞）
+      void fetch('/api/unlock/ad-reward', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: res.state.deviceId, rewardType })
+      }).catch(() => {});
+      if ((rewardType === 'pass_24h' || rewardType === 'pass_72h') && unlockTargetCar) {
+        lastUnlockedCarRef.current = unlockTargetCar.id;
+        setCarId(unlockTargetCar.id);
+        showToast(`已解锁全车库！已为你切换至 ${unlockTargetCar.name}`);
+      } else if (rewardType === 'pops_7d') {
+        setSettings((s) => ({ ...s, popsEnabled: true }));
+        showToast('回火放炮已开启，解锁 7 天！');
+      } else {
+        showToast(res.message);
+      }
+      return { ok: true, message: res.message };
+    },
+    [accessState, monetizationCfg, showToast, unlockTargetCar]
+  );
+
+  const handleRedeemCard = useCallback(
+    async (code: string) => {
+      const res = await redeemCardCode(code, accessState);
+      if (res.ok) {
+        setAccessState(res.state);
+        if (unlockTargetCar) {
+          lastUnlockedCarRef.current = unlockTargetCar.id;
+          setCarId(unlockTargetCar.id);
+        }
+        showToast(res.message);
+      }
+      return { ok: res.ok, message: res.message };
+    },
+    [accessState, showToast, unlockTargetCar]
+  );
+
+  const handleApplyInvite = useCallback(
+    async (code: string) => {
+      const res = await applyInviteCode(code, accessState, monetizationCfg);
+      if (res.ok) {
+        setAccessState(res.state);
+        if (unlockTargetCar) {
+          lastUnlockedCarRef.current = unlockTargetCar.id;
+          setCarId(unlockTargetCar.id);
+        }
+        showToast(res.message);
+      }
+      return { ok: res.ok, message: res.message };
+    },
+    [accessState, monetizationCfg, showToast, unlockTargetCar]
+  );
+
+  const handleSyncCloud = useCallback(async () => {
+    const res = await syncDeviceWithCloud(accessState);
+    if (res.synced) {
+      setAccessState(res.state);
+      if (res.newInvites > 0) {
+        return {
+          ok: true,
+          message: `🎉 刚刚新到账 ${res.newInvites} 位车友邀请，已为你自动加赠 ${res.newInvites * monetizationCfg.inviteBonusDays} 天！`
+        };
+      }
+      return {
+        ok: true,
+        message: `云端状态已同步（已成功邀请 ${res.state.inviteCount} 位车友）`
+      };
+    }
+    return { ok: false, message: '当前为离线模式或尚未连接云端服务' };
+  }, [accessState, monetizationCfg.inviteBonusDays]);
 
   const handlePedalThrottle = useCallback(
     (val: number) => {
@@ -570,12 +808,11 @@ export const App: React.FC = () => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
-        setCarId((cur) => {
-          const idx = CAR_PRESETS.findIndex((c) => c.id === cur);
-          const base = idx >= 0 ? idx : 0;
-          const delta = e.key === 'ArrowRight' ? 1 : -1;
-          return CAR_PRESETS[(base + delta + CAR_PRESETS.length) % CAR_PRESETS.length].id;
-        });
+        const idx = CAR_PRESETS.findIndex((c) => c.id === carId);
+        const base = idx >= 0 ? idx : 0;
+        const delta = e.key === 'ArrowRight' ? 1 : -1;
+        const nextCar = CAR_PRESETS[(base + delta + CAR_PRESETS.length) % CAR_PRESETS.length];
+        handleSelectCar(nextCar.id);
         return;
       }
       if (!runningRef.current || sourceType !== 'demo') return;
@@ -604,7 +841,7 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [sourceType]);
+  }, [carId, handleSelectCar, sourceType]);
 
   // 50Hz 核心引擎主循环 + iOS 锁屏原生后台定时器桥接 (window.__bimmerNativeTick)
   useEffect(() => {
@@ -902,6 +1139,18 @@ export const App: React.FC = () => {
         <div className="top-actions">
           <button
             type="button"
+            className={`pass-pill ${accessSummary.isVip ? 'vip' : accessSummary.hasFullAccess ? 'active' : 'locked'}`}
+            onClick={() => {
+              setUnlockTargetCar(null);
+              setUnlockReason(null);
+              setUnlockModalOpen(true);
+            }}
+          >
+            <Crown size={14} />
+            <span>{accessSummary.label}</span>
+          </button>
+          <button
+            type="button"
             className="icon-btn"
             onClick={() => setBlackoutMode(true)}
             aria-label="暗黑息屏驾驶"
@@ -1116,7 +1365,9 @@ export const App: React.FC = () => {
         <CarCarousel
           cars={CAR_PRESETS}
           selectedId={carId}
-          onSelect={setCarId}
+          hasFullAccess={accessSummary.hasFullAccess}
+          freeCarIds={monetizationCfg.freeCarIds}
+          onSelect={handleSelectCar}
           onPreview={handlePreviewCarSync}
         />
       </main>
@@ -1250,7 +1501,21 @@ export const App: React.FC = () => {
                   <input
                     type="checkbox"
                     checked={settings.popsEnabled}
-                    onChange={(e) => setSettings((s) => ({ ...s, popsEnabled: e.target.checked }))}
+                    onChange={(e) => {
+                      const nextOn = e.target.checked;
+                      if (nextOn && !isFeatureUnlocked('pops', accessState, monetizationCfg)) {
+                        setSettingsOpen(false);
+                        setUnlockTargetCar(null);
+                        setUnlockReason(
+                          hasNativeRewardedAdSdk()
+                            ? '「收油回火放炮（Pops & Bangs）」可看 1 条激励视频免费解锁 7 天！'
+                            : '「收油回火放炮（Pops & Bangs）」为尊享特效，分享邀请车友立领 3 天或激活卡密即可畅享！'
+                        );
+                        setUnlockModalOpen(true);
+                        return;
+                      }
+                      setSettings((s) => ({ ...s, popsEnabled: nextOn }));
+                    }}
                   />
                 </label>
 
@@ -1317,6 +1582,32 @@ export const App: React.FC = () => {
                     onChange={(e) => setSettings((s) => ({ ...s, idleMute: e.target.checked }))}
                   />
                 </label>
+
+                {isLocalDevEnvironment() && (
+                  <label className="toggle-item">
+                    <div>
+                      <strong>模拟新客试用已到期（仅本地开发可见）</strong>
+                      <small>开启后可立即测试锁车角标、15 秒试听、邀请裂变与卡密激活完整流程</small>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={!accessSummary.hasFullAccess}
+                      onChange={(e) => {
+                        const expire = e.target.checked;
+                        const now = Date.now();
+                        const next: AccessState = expire
+                          ? { ...accessState, trialUntil: now - 1000, adPassUntil: 0, vipType: 'none', vipUntil: 0 }
+                          : { ...accessState, trialUntil: now + monetizationCfg.trialHours * 3600000 };
+                        saveAccessState(next);
+                        setAccessState(next);
+                        if (expire && !monetizationCfg.freeCarIds.includes(carId)) {
+                          setCarId(monetizationCfg.freeCarIds[0] || CAR_PRESETS[0].id);
+                        }
+                        showToast(expire ? '已切换为「试用已到期」免费态，可体验裂变与卡密解锁流程' : '已恢复 48 小时全车体验');
+                      }}
+                    />
+                  </label>
+                )}
 
                 <label className="toggle-item">
                   <div>
@@ -1424,6 +1715,21 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* 激励广告解锁通行证 / 车友邀请 / VIP 卡密兑换弹窗 */}
+      <UnlockModal
+        open={unlockModalOpen}
+        targetCar={unlockTargetCar}
+        reason={unlockReason}
+        accessState={accessState}
+        config={monetizationCfg}
+        onClose={() => setUnlockModalOpen(false)}
+        onRewardEarned={handleRewardEarned}
+        onRedeemCard={handleRedeemCard}
+        onApplyInvite={handleApplyInvite}
+        onSyncCloud={handleSyncCloud}
+        onPreviewCar={handlePreviewCarSync}
+      />
 
       {/* OLED 纯黑极暗省电驾驶遮罩（防夜间刺眼且永不中断后台同步） */}
       {blackoutMode && (

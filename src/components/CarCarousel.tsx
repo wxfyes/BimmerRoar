@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Lock, Play } from 'lucide-react';
 import type { CarGroup, CarPreset } from '../types/engine';
 
 interface Props {
   cars: CarPreset[];
   selectedId: string;
+  hasFullAccess?: boolean;
+  freeCarIds?: string[];
   onSelect: (id: string) => void;
   onPreview: (car: CarPreset) => void;
 }
@@ -19,7 +21,8 @@ const GROUP_TABS: { id: GroupFilter; label: string }[] = [
   { id: 'special', label: '特色整活' }
 ];
 
-export const CarCarousel: React.FC<Props> = React.memo(({ cars, selectedId, onSelect, onPreview }) => {
+export const CarCarousel: React.FC<Props> = React.memo(
+  ({ cars, selectedId, hasFullAccess = true, freeCarIds, onSelect, onPreview }) => {
   const [group, setGroup] = useState<GroupFilter>('all');
   const trackRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -154,13 +157,14 @@ export const CarCarousel: React.FC<Props> = React.memo(({ cars, selectedId, onSe
         >
           {visibleCars.map((car) => {
             const selected = car.id === selectedId;
+            const locked = !hasFullAccess && !(freeCarIds?.includes(car.id) ?? false);
             return (
               <div
                 key={car.id}
                 ref={(node) => {
                   cardRefs.current[car.id] = node;
                 }}
-                className={`car-slide-card ${selected ? 'selected' : ''} ${car.isRecorded ? 'is-recorded' : ''}`}
+                className={`car-slide-card ${selected ? 'selected' : ''} ${car.isRecorded ? 'is-recorded' : ''} ${locked ? 'is-locked' : ''}`}
                 style={{ '--car-accent': car.accent } as React.CSSProperties}
                 onClick={() => {
                   if (dragStateRef.current.moved) {
@@ -185,8 +189,16 @@ export const CarCarousel: React.FC<Props> = React.memo(({ cars, selectedId, onSe
                   />
                   <div className="car-slide-vignette" />
                   <div className="car-slide-top">
-                    <span className={`car-badge ${car.isRecorded ? 'gold' : ''}`}>
-                      {car.isRecorded ? `★ ${car.badge}` : car.badge}
+                    <span className={`car-badge ${car.isRecorded ? 'gold' : ''} ${locked ? 'locked' : ''}`}>
+                      {locked ? (
+                        <>
+                          <Lock size={10} /> 尊享解锁
+                        </>
+                      ) : car.isRecorded ? (
+                        `★ ${car.badge}`
+                      ) : (
+                        car.badge
+                      )}
                     </span>
                     <button
                       type="button"
@@ -196,7 +208,7 @@ export const CarCarousel: React.FC<Props> = React.memo(({ cars, selectedId, onSe
                         onPreview(car);
                       }}
                     >
-                      <Play size={11} /> 试听
+                      <Play size={11} /> {locked ? '试听 15s' : '试听'}
                     </button>
                   </div>
                   <div className="car-slide-caption">

@@ -27,3 +27,6 @@ ios/DerivedData/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local generated card SQL (never commit real redeem codes!)
+server/cards_*.sql
