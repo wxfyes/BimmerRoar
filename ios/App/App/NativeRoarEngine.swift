@@ -782,7 +782,7 @@ final class NativeRoarEngine {
             let env = min(1.0, t / 0.004) * (inTail ? exp(-tailT / 0.075) : 1.0) * min(1.0, (totalDur - t) / 0.02)
             buf[i] = Float(tanh((1.75 * lp2 + brushHigh) * env + catchBark) * 0.88)
         }
-        enqueueOneShot(samples: buf, rate: 1.0, gain: 0.78)
+        enqueueOneShot(samples: buf, rate: 1.0, gain: 0.58)
     }
 
     func playEvBootChime() {

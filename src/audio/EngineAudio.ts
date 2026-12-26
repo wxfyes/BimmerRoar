@@ -1391,16 +1391,16 @@ export class EngineAudio {
     const p = this.preset;
     const isTractor = p.id === 'tractor-195';
 
-    // 分车系精细标定起动马达齿轮阶次、压缩阻力、碳刷频段与甩出尾音（彻底告别千车一律！）
+    // 分车系精细标定起动马达齿轮阶次、压缩阻力、碳刷频段与冷启动咆哮余韵时长（彻底告别马达响、着火虚！）
     const starterSpec = isTractor
-      ? { crankSec: 0.95, tailSec: 0.25, motorRpm: 145, gearOrder: 24, brushHi: 1850, brushLo: 220, releaseHz: 260, cutoff: 1150, flareSec: 0.95 }
+      ? { crankSec: 0.95, tailSec: 0.25, motorRpm: 145, gearOrder: 24, brushHi: 1850, brushLo: 220, releaseHz: 260, cutoff: 1150, flareSec: 1.5 }
       : p.soundClass === 'muscle-sc'
-        ? { crankSec: 0.48, tailSec: 0.22, motorRpm: 195, gearOrder: 39, brushHi: 2800, brushLo: 280, releaseHz: 340, cutoff: 1050, flareSec: 0.95 }
+        ? { crankSec: 0.46, tailSec: 0.20, motorRpm: 195, gearOrder: 39, brushHi: 2800, brushLo: 280, releaseHz: 340, cutoff: 1050, flareSec: 2.3 }
         : p.soundClass === 'na-highrev'
-          ? { crankSec: 0.40, tailSec: 0.20, motorRpm: 245, gearOrder: 50, brushHi: 4200, brushLo: 460, releaseHz: 580, cutoff: 1450, flareSec: 1.05 }
+          ? { crankSec: 0.38, tailSec: 0.18, motorRpm: 245, gearOrder: 50, brushHi: 4200, brushLo: 460, releaseHz: 580, cutoff: 1450, flareSec: 2.5 }
           : p.soundClass === 'turbo-perf'
-            ? { crankSec: 0.43, tailSec: 0.21, motorRpm: 220, gearOrder: 45, brushHi: 3500, brushLo: 360, releaseHz: 460, cutoff: 1250, flareSec: 0.9 }
-            : { crankSec: 0.42, tailSec: 0.19, motorRpm: 215, gearOrder: 43, brushHi: 3200, brushLo: 340, releaseHz: 420, cutoff: 1150, flareSec: 0.8 };
+            ? { crankSec: 0.42, tailSec: 0.19, motorRpm: 220, gearOrder: 45, brushHi: 3500, brushLo: 360, releaseHz: 460, cutoff: 1250, flareSec: 2.15 }
+            : { crankSec: 0.41, tailSec: 0.18, motorRpm: 215, gearOrder: 43, brushHi: 3200, brushLo: 340, releaseHz: 420, cutoff: 1150, flareSec: 1.85 };
 
     this.starterCrankTimer = starterSpec.crankSec;
     this.starterDuration = starterSpec.flareSec;
@@ -1519,7 +1519,8 @@ export class EngineAudio {
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const g = this.ctx.createGain();
-    g.gain.value = 0.88;
+    // 起动马达克制在真实比例 0.62，把主角气势留给紧随其后的冷启动引擎轰鸣！
+    g.gain.value = 0.62;
     src.connect(g);
     g.connect(this.popBus);
     src.start();
@@ -1736,14 +1737,25 @@ export class EngineAudio {
     const launchBoost = isLaunch ? 1.05 : 1.0;
     const brakeAtten = isBraking ? 0.94 : 1.0;
 
-    // 智能三段油门排气阀（适配 5.6s 破百电车脚感，仅作用于给油态，保持收油与定速静音不动）：
-    // 轻油门 (<36%) 阀门微开温润克制不轰头；中油门 (40%~68%) 浑厚有力；重油门/地板油 (>74%) 阀门全开真正轰鸣！
+    // 智能三段油门排气阀（冷启动着火瞬间阀门强制 100% 全开轰鸣！）：
+    const isColdStartFlare = this.starterCrankTimer <= 0 && this.starterFlareTimer > 0;
+    const coldStartFade = isColdStartFlare
+      ? Math.max(0, Math.min(1, this.starterFlareTimer / Math.max(0.2, this.starterDuration)))
+      : 0;
     const throttleEffort = Math.max(0, Math.min(1, (loadInput - 0.16) / 0.84));
     const valveCurve = Math.pow(throttleEffort, 1.35);
     const activeValveVol =
-      overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic' ? 1.0 : 0.56 + 0.62 * valveCurve;
+      overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic'
+        ? 1.0
+        : isColdStartFlare
+          ? Math.max(0.56 + 0.62 * valveCurve, 0.72 + 0.46 * Math.pow(coldStartFade, 0.6))
+          : 0.56 + 0.62 * valveCurve;
     const activeValveCut =
-      overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic' ? 1.0 : 0.74 + 0.38 * valveCurve;
+      overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic'
+        ? 1.0
+        : isColdStartFlare
+          ? Math.max(0.74 + 0.38 * valveCurve, 0.88 + 0.34 * Math.pow(coldStartFade, 0.6))
+          : 0.74 + 0.38 * valveCurve;
 
     // 四个驾驶模式的真实听感标定（真·主动排气彻底关阀：定速稳住音量直降 -20dB 接近怠速极轻背景声，踩油 0.05s 秒开阀爆发）
     const modeSpec =
@@ -1757,13 +1769,13 @@ export class EngineAudio {
 
     // 真实座舱静止怠速状态：
     // - 纯电车型 (bmw-i3-iconic / ev-jet)：严格遵循真电车物理铁律——只要车速 < 2.5 km/h（车轮未真正转动），强制 100% 绝对静音！
-    // - 燃油车型：停车静止（< 2.2 km/h）且未踩油门时自动收阀极轻怠速，踩油门 0.04s 瞬时爆发
+    // - 燃油车型：冷启动咆哮期间阀门全开（idleCalm=0），回落后用 0.85s 优雅柔收到厚实真车怠速，绝不突然断崖变小！
     const isPureEv = p.kind === 'ev-jet' || p.id === 'bmw-i3-iconic';
     const isAtIdle = isPureEv
       ? speedKmh < 2.5
-      : speedKmh < 2.2 && loadInput < 0.16 && this.starterFlareTimer <= 0;
+      : speedKmh < 2.2 && loadInput < 0.16 && this.starterFlareTimer <= 0 && this.starterCrankTimer <= 0;
     const targetIdleCalm = isAtIdle ? 1 : 0;
-    const idleTau = isPureEv ? (targetIdleCalm > this.idleCalm ? 0.14 : 0.05) : targetIdleCalm > this.idleCalm ? 0.38 : 0.04;
+    const idleTau = isPureEv ? (targetIdleCalm > this.idleCalm ? 0.14 : 0.05) : targetIdleCalm > this.idleCalm ? 0.85 : 0.025;
     this.idleCalm += (targetIdleCalm - this.idleCalm) * (1 - Math.exp(-dt / idleTau));
 
     // 松油滑行瞬时收音包络：一松脚 0.16s 内干脆收轻；降档补油或再踩油门 0.025s 瞬间爆发
@@ -2176,11 +2188,11 @@ export class EngineAudio {
     } else if (this.starterFlareTimer > 0) {
       this.starterFlareTimer = Math.max(0, this.starterFlareTimer - dt);
       const progress = Math.max(0, Math.min(1, 1 - this.starterFlareTimer / Math.max(0.2, this.starterDuration)));
-      // 真实冷启动点火咆哮包络：前 18% 瞬间猛蹿到 2200~3200 转（拖拉机 1350 转），后 82% 浑厚平滑落回怠速！
-      const flare = progress < 0.18 ? progress / 0.18 : Math.pow(Math.max(0, 1 - (progress - 0.18) / 0.82), 1.5);
-      const flareRatio = p.id === 'tractor-195' ? 1.15 : p.soundClass === 'na-highrev' ? 2.4 : 1.85;
+      // 真车地库冷启动咆哮曲线：前 12% 瞬间炸裂蹿上 2300~3400 转，随后 88% (约 1.8~2.2s) 浑厚饱满缓缓沉回怠速！
+      const flare = progress < 0.12 ? Math.pow(progress / 0.12, 0.7) : Math.pow(Math.max(0, 1 - (progress - 0.12) / 0.88), 1.65);
+      const flareRatio = p.id === 'tractor-195' ? 1.15 : p.soundClass === 'na-highrev' ? 2.55 : p.soundClass === 'muscle-sc' ? 2.15 : 2.0;
       rpm = Math.max(rpm, p.idleRpm * (1 + flareRatio * flare));
-      load = Math.max(load, (p.id === 'tractor-195' ? 0.55 : 0.62) * flare);
+      load = Math.max(load, (p.id === 'tractor-195' ? 0.65 : 0.92) * Math.pow(flare, 0.78));
     }
 
     this.lopePhase += dt * 1.65 * Math.PI * 2;
@@ -2251,9 +2263,9 @@ export class EngineAudio {
     // 3. 给油/收油低通截止（饱满浑厚的反拖声浪：保持无飞机闷声的清晰颗粒，同时抬升滑行电平 +4~6 dB！）
     const rpmCurve = Math.pow(rpmNorm, cls.rpmExp);
     const highRevBright = p.soundClass === 'na-highrev' ? 0.85 + 0.45 * rpmCurve : 1.0;
-    // 195 单缸柴油机怠速也保持清晰“突-突-突”存在感，不压成静音
-    const idleLevelMul = isDieselTractor ? 1 - this.idleCalm * 0.18 : 1 - this.idleCalm * 0.72;
-    const idleCutMul = isDieselTractor ? 1 - this.idleCalm * 0.08 : 1 - this.idleCalm * 0.56;
+    // 怠速保留厚实可闻的真车排气存在感（仅柔收 46%，绝不把着火后的怠速砍成静音！）
+    const idleLevelMul = isDieselTractor ? 1 - this.idleCalm * 0.14 : 1 - this.idleCalm * 0.46;
+    const idleCutMul = isDieselTractor ? 1 - this.idleCalm * 0.08 : 1 - this.idleCalm * 0.32;
     const coastLevelMul = Math.max(
       0.82,
       (1 - this.coastCalm * cls.coastAtten) * (1 + flutterSignal * 0.55) * (1 - liftOffWave * 0.04)
