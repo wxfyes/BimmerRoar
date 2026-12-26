@@ -495,6 +495,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
             params.combScGain = Float(asDouble(body["cscg"], 0))
             params.combIntakeGain = Float(asDouble(body["cig"], 0))
             params.combPopsEnabled = asBool(body["cp"], false)
+            params.combColdBark = Float(asDouble(body["cb"], 0))
+            params.combCruiseCalm = Float(asDouble(body["ccr"], 0))
 
             params.jetFundHz = Float(asDouble(body["jf"], 60))
             params.jetChordGain = Float(asDouble(body["jcg"], 0))
@@ -523,9 +525,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
         case "starter":
             let cyl = asInt(body["cylinders"], 6)
             let isTractor = asBool(body["isTractor"], false)
-            let gearOrder = asDouble(body["gearOrder"], 43.0)
-            let motorRpm = asDouble(body["motorRpm"], 215.0)
-            NativeRoarEngine.shared.playStarter(cylinders: cyl, isTractor: isTractor, gearOrder: gearOrder, motorRpm: motorRpm)
+            let gearHz = asDouble(body["gearHz"], 410.0)
+            let crankHz = asDouble(body["crankHz"], 7.2)
+            let crankSec = asDouble(body["crankSec"], 0.48)
+            let starterPackId = body["starterPackId"] as? String
+            NativeRoarEngine.shared.playStarter(cylinders: cyl, isTractor: isTractor, gearHz: gearHz, crankHz: crankHz, crankSec: crankSec, starterPackId: starterPackId)
 
         case "evChime":
             NativeRoarEngine.shared.playEvBootChime()

@@ -112,6 +112,8 @@ export interface CarPreset {
 
 export interface AudioSettings {
   volume: number; // 0 ~ 2
+  accelVolume?: number; // 0.2 ~ 1.6 加油声浪独立音量（默认 1.0）
+  coastVolume?: number; // 0 ~ 1.6 收油滑行独立音量（默认 1.0，可调至 0% 静音滑行）
   subBass: number; // 0 ~ 1 车载低音炮重低音增强
   intensity: number; // 0 ~ 1
   tone: number; // -1 (低沉) ~ +1 (明亮)

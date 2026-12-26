@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "packs": {
+    "bmw_i6": {
+      "file": "bmw_i6.wav",
+      "durSec": 1.33,
+      "catchSec": 0.72,
+      "peakRpm": 2050
+    },
+    "v8_german": {
+      "file": "v8_german.wav",
+      "durSec": 1.27,
+      "catchSec": 0.62,
+      "peakRpm": 2250
+    },
+    "v8_muscle": {
+      "file": "v8_muscle.wav",
+      "durSec": 1.6,
+      "catchSec": 0.88,
+      "peakRpm": 2150
+    },
+    "v12_exotic": {
+      "file": "v12_exotic.wav",
+      "durSec": 1.53,
+      "catchSec": 0.82,
+      "peakRpm": 2950
+    },
+    "v8_flatplane": {
+      "file": "v8_flatplane.wav",
+      "durSec": 1.6,
+      "catchSec": 0.65,
+      "peakRpm": 2750
+    },
+    "boxer_f6": {
+      "file": "boxer_f6.wav",
+      "durSec": 1.32,
+      "catchSec": 0.68,
+      "peakRpm": 2450
+    },
+    "i4_i5_perf": {
+      "file": "i4_i5_perf.wav",
+      "durSec": 1.15,
+      "catchSec": 0.56,
+      "peakRpm": 2000
+    }
+  }
+}

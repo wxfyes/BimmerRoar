@@ -37,7 +37,8 @@ class EngineProcessor extends AudioWorkletProcessor {
     return [
       { name: 'rpm', defaultValue: 800, minValue: 0, maxValue: 20000, automationRate: 'k-rate' },
       { name: 'load', defaultValue: 0.1, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
-      { name: 'overrun', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
+      { name: 'overrun', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' },
+      { name: 'coldBark', defaultValue: 0, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
     ];
   }
 
@@ -54,7 +55,19 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.vTau = new Float32Array(VOICE_POOL_SIZE);
     this.vAmp = new Float32Array(VOICE_POOL_SIZE);
     this.vNoise = new Float32Array(VOICE_POOL_SIZE);
+    this.vCrisp = new Float32Array(VOICE_POOL_SIZE);
+    this.vKind = new Uint8Array(VOICE_POOL_SIZE); // 0=正常燃烧, 1=负压泵气, 2=排气管腔闷咕噜余燃
     this.vSlot = 0;
+    this.nextGurgle = 0.08;
+
+    // 排气管清脆金属管壁共振峰 + 温暖尾喉微气流带通（去闷糊、给冷启动和怠速清脆高级质感！）
+    this.metalBp = createModalResonator(sampleRate * 2, 1380, 1.35);
+    this.airBp = createModalResonator(sampleRate * 2, 580, 0.85);
+    // 非周期均值回归随机游走状态（Ornstein-Uhlenbeck：彻底消灭怠速固定周期节奏！）
+    this.ouRpm = 0;
+    this.ouSlow = 0;
+    this.ouAmp = 0;
+    this.ouCounter = 0;
 
     // S195 单缸卧式柴油机专属模态共振器（铁皮消音器低频桶腔 + 铸铁缸体敲缸金属共振）
     this.dModes = [
@@ -142,6 +155,13 @@ class EngineProcessor extends AudioWorkletProcessor {
     }
 
     const osRate = sampleRate * 2;
+    // 按缸数与粗糙度自动匹配排气管金属管壁清脆共振峰（V10/V12 高亮钛管、直六/F6 清亮不锈钢、十字 V8 浑厚金属）
+    const metalHz = this.cyl >= 10 ? 1950 : this.cyl === 8 && this.roughness < 0.3 ? 1720 : this.cyl === 8 ? 1080 : this.cyl === 6 && this.width < 0.98 ? 1650 : 1380;
+    const airHz = this.cyl >= 10 ? 840 : this.cyl === 8 ? 460 : 600;
+    this.metalBp = createModalResonator(osRate, metalHz, 1.35);
+    this.airBp = createModalResonator(osRate, airHz, 0.85);
+    this.crispScale = this.cyl >= 10 ? 1.15 : this.cyl === 6 && this.width < 0.98 ? 1.08 : 0.95;
+
     const pipeDefs = Array.isArray(cfg.pipes) && cfg.pipes.length ? cfg.pipes : [[1.85, 0.58], [0.82, 0.4]];
     this.pipes = pipeDefs.map(([lenMeters, fb]) => {
       const delay = Math.max(16, Math.min(8192, Math.round(((2 * lenMeters) / EXHAUST_SPEED_OF_SOUND) * osRate)));
@@ -155,7 +175,7 @@ class EngineProcessor extends AudioWorkletProcessor {
     });
   }
 
-  triggerPulse(bank, amp, tau, noiseAmt) {
+  triggerPulse(bank, amp, tau, noiseAmt, crispAmt = 0, kind = 0) {
     const s = this.vSlot;
     this.vSlot = (s + 1) % VOICE_POOL_SIZE;
     this.vActive[s] = 1;
@@ -164,6 +184,8 @@ class EngineProcessor extends AudioWorkletProcessor {
     this.vTau[s] = tau;
     this.vAmp[s] = amp;
     this.vNoise[s] = noiseAmt;
+    this.vCrisp[s] = crispAmt;
+    this.vKind[s] = kind;
   }
 
   /**
@@ -288,14 +310,29 @@ class EngineProcessor extends AudioWorkletProcessor {
     return y * 0.96;
   }
 
-  stepSubsample(rpm, load, overrun, dt, baseTau, warmAlpha, isOverrun) {
-    if (--this.wanderSteps <= 0) {
-      this.wanderTarget = this.nextRand() * 2 - 1;
-      this.wanderSteps = Math.round(sampleRate * 0.22);
+  stepSubsample(rpm, load, overrun, coldBark, dt, baseTau, warmAlpha, isOverrun) {
+    // 双时间尺度 Ornstein-Uhlenbeck 非周期自然随机游走（彻底消灭固定节奏，每台车怠速都有真实活体微呼吸！）
+    if (++this.ouCounter >= 64) {
+      this.ouCounter = 0;
+      const stepDt = dt * 64;
+      const sqrtDt = Math.sqrt(stepDt);
+      const n1 = (this.nextRand() + this.nextRand() + this.nextRand() - 1.5) * 1.15;
+      const n2 = (this.nextRand() + this.nextRand() + this.nextRand() - 1.5) * 1.15;
+      const n3 = (this.nextRand() + this.nextRand() + this.nextRand() - 1.5) * 1.15;
+      const wanderDepth = this.roughness >= 0.36 ? 28 : 20;
+      this.ouRpm += (-this.ouRpm / 0.26) * stepDt + n1 * sqrtDt * wanderDepth;
+      this.ouSlow += (-this.ouSlow / 1.5) * stepDt + n2 * sqrtDt * (wanderDepth * 0.65);
+      this.ouAmp += (-this.ouAmp / 0.36) * stepDt + n3 * sqrtDt * 0.24;
+      if (this.ouRpm > 42) this.ouRpm = 42;
+      else if (this.ouRpm < -42) this.ouRpm = -42;
+      if (this.ouSlow > 28) this.ouSlow = 28;
+      else if (this.ouSlow < -28) this.ouSlow = -28;
+      if (this.ouAmp > 0.28) this.ouAmp = 0.28;
+      else if (this.ouAmp < -0.28) this.ouAmp = -0.28;
     }
-    this.wander += 0.00045 * (this.wanderTarget - this.wander);
-    const idleWanderDepth = rpm < 1400 ? 0.0045 : 0.0012;
-    const effRpm = rpm * (1 + this.wander * idleWanderDepth);
+
+    const idleBlend = Math.max(0, Math.min(1, 1 - (rpm - 1050) / 550)) * (1 - coldBark * 0.65);
+    const effRpm = Math.max(120, rpm + (this.ouRpm + this.ouSlow) * idleBlend);
     const dTheta = (effRpm / 60) * 360 * dt;
 
     const prevTheta = this.theta;
@@ -315,38 +352,72 @@ class EngineProcessor extends AudioWorkletProcessor {
         : fireAngle >= prevTheta && fireAngle < nextTheta;
 
       if (crossed) {
-        const jitter = 1 + (this.nextRand() - 0.5) * this.roughness * 0.28;
+        const isIdleZone = rpm < 1450 && load < 0.32 && !isOverrun;
+        // 逐缸燃烧微随机涨落（收油高转收紧至 0.06 彻底杜绝高频随机振幅调制生成的沙沙风噪声！）
+        const idleRoughBoost = isOverrun ? 0.06 : isIdleZone ? (this.roughness >= 0.34 ? 1.1 : 0.72) : 0.24;
+        let jitter = 1 + (this.nextRand() - 0.5) * this.roughness * idleRoughBoost + (isOverrun ? 0 : this.ouAmp * 0.52 * idleBlend);
+        if (isIdleZone && this.roughness >= 0.38 && this.nextRand() < 0.22) {
+          jitter *= 1.28;
+        }
+        const tauJitter = isIdleZone ? 0.86 + this.nextRand() * 0.28 : 1.0;
         const cylGain = (gains[c % gains.length] || 1) * jitter;
         const bank = banks[c];
 
         if (isOverrun) {
-          const r = this.nextRand();
-          const isAccent = (c % 2 === 0 && r > 0.28) || r > 0.68;
-          const pulseWeight = isAccent ? 0.94 + r * 0.3 : 0.42 + r * 0.22;
+          // 亲耳验收 v2 真车负压发动机制动：确定性 720° 歧管不均律动（0 随机沙沙风噪、0 电子正弦滑音！）
+          const pat = c % 2 === 0 ? (cyl >= 10 ? 1.08 : 1.12) : (cyl >= 10 ? 0.80 : 0.70);
+          const pulseWeight = pat * 0.68;
           this.triggerPulse(
             bank,
             cylGain * pulseWeight,
-            baseTau * (isAccent ? 0.92 : 0.66),
-            isAccent ? 0.12 : 0.04
+            baseTau * (pat > 0.9 ? 0.74 : 0.92),
+            0,
+            0,
+            1
           );
-          if (this.popsEnabled && this.nextRand() < 0.075 * this.crackle) {
-            const burstAmp = 1.65 + this.nextRand() * 1.15;
-            this.triggerPulse(bank, burstAmp, baseTau * 0.52, 1.05);
-          }
         } else {
-          const amp = cylGain * (0.58 + 0.78 * load);
-          this.triggerPulse(bank, amp, baseTau * (1.14 - 0.2 * load), this.noiseLevel * (0.55 + 0.65 * load));
+          const amp = cylGain * (0.64 + 0.76 * load);
+          const tauScale = (isIdleZone && this.cyl >= 8 && this.roughness < 0.3 ? 0.84 : 1.12 - 0.22 * load) * tauJitter;
+          // 仅冷启动着火前 0.35s 注入纯净无噪金属波前，平时与收油彻底 0 风噪！
+          const crispAmt = coldBark > 0.05 ? (this.crispScale || 0.95) * coldBark * 0.75 : 0;
+          this.triggerPulse(bank, amp, baseTau * tauScale, this.noiseLevel * (0.35 + 0.55 * load), crispAmt, 0);
         }
 
         if (this.mech > 0) {
-          this.mechEnv = Math.min(1, this.mechEnv + 0.3 * this.mech);
+          this.mechEnv = Math.min(1, this.mechEnv + (isIdleZone ? 0.46 : 0.28) * this.mech);
         }
       }
+    }
+
+    // 真车收油排气管内非周期低沉闷咕噜余燃（直接注入排气管波导，0 正弦气泡、0 高频风噪！）
+    if (isOverrun && rpm > 2050) {
+      this.nextGurgle -= dt;
+      if (this.nextGurgle <= 0) {
+        const rpmF = Math.min(1, (rpm - 2050) / 5000);
+        const burstCluster = this.nextRand() < 0.45;
+        this.nextGurgle = burstCluster
+          ? 0.055 + this.nextRand() * 0.055
+          : (0.14 + this.nextRand() * 0.20) * (1.15 - 0.4 * rpmF);
+        const gurgleScale = (this.popsEnabled ? 0.92 : 0.48) * Math.max(0.45, this.crackle);
+        this.triggerPulse(
+          this.nextRand() < 0.5 ? 0 : 1,
+          (0.62 + this.nextRand() * 0.65) * gurgleScale * (0.45 + 0.55 * rpmF),
+          0.0028 + this.nextRand() * 0.0024,
+          0,
+          0,
+          2
+        );
+      }
+    } else {
+      this.nextGurgle = 0.07;
     }
     this.theta = nextTheta;
 
     let bankL = 0;
     let bankR = 0;
+    let crispSum = 0;
+    const white = this.nextRand() * 2 - 1;
+
     for (let i = 0; i < VOICE_POOL_SIZE; i++) {
       if (!this.vActive[i]) continue;
       const age = this.vAge[i];
@@ -356,44 +427,65 @@ class EngineProcessor extends AudioWorkletProcessor {
         this.vActive[i] = 0;
         continue;
       }
-      const e1 = x * Math.exp(1 - x);
-      const x3 = x * 0.36;
-      const e2 = 0.42 * x3 * Math.exp(1 - x3);
-      const white = this.nextRand() * 2 - 1;
-      const nTerm = 0.34 * white * Math.exp(-x * 0.65) * this.vNoise[i];
-      const val = this.vAmp[i] * (e1 - e2 + nTerm);
+      const kind = this.vKind[i];
+      let val = 0;
+      if (kind === 1) {
+        // 负压发动机制动波：陡峭非对称抽吸 + 二次谐波折角，彻底消灭电子滑音！
+        const e1 = x * Math.exp(1 - x);
+        const x2 = x * 0.48;
+        const rawP = e1 - 0.55 * x2 * Math.exp(1 - x2);
+        val = this.vAmp[i] * (rawP + 0.22 * rawP * Math.abs(rawP));
+      } else if (kind === 2) {
+        // 排气管腔内非周期闷咕噜微燃压力冲击（纯压力波，0 正弦、0 白噪！）
+        const e1 = x * Math.exp(1 - x);
+        const x3 = x * 0.35;
+        val = this.vAmp[i] * (e1 - 0.35 * x3 * Math.exp(1 - x3));
+      } else {
+        const e1 = x * Math.exp(1 - x);
+        const x3 = x * 0.36;
+        const e2 = 0.43 * x3 * Math.exp(1 - x3);
+        const nTerm = this.vNoise[i] > 0.001 ? 0.24 * white * Math.exp(-x * 0.75) * this.vNoise[i] : 0;
+        val = this.vAmp[i] * (e1 - e2 + nTerm);
+      }
 
       if (this.vBank[i]) bankR += val;
       else bankL += val;
+
+      // 冷启动瞬间纯净无噪金属波前（0% 白噪声！）
+      if (age < 0.005 && this.vCrisp[i] > 0.01) {
+        crispSum += this.vCrisp[i] * Math.exp(-age / 0.0013) * (1 - Math.exp(-age / 0.00025));
+      }
 
       this.vAge[i] = age + dt;
     }
 
     let s = bankL + bankR;
 
-    if (this.mechEnv > 0.0001) {
-      const w = this.nextRand() * 2 - 1;
-      this.mechLp = this.mechLp * 0.84 + w * 0.16;
-      s += this.mechLp * this.mechEnv * 0.14;
+    if (!isOverrun && this.mechEnv > 0.0001) {
+      this.mechLp = this.mechLp * 0.84 + white * 0.16;
+      s += this.mechLp * this.mechEnv * 0.08;
       this.mechEnv *= 0.998;
+    } else if (isOverrun) {
+      this.mechEnv *= 0.99;
     }
 
     const pipes = this.pipes;
     const pipeCount = pipes.length;
     let combSum = 0;
-    const fbScale = isOverrun ? 0.32 : 1.0;
+    // 亲耳验收 v2：收油保持 60% 排气管金属管壁谐振（让闷咕噜余燃与负压制动融为一体，0 飞机音！）
+    const fbScale = isOverrun ? 0.62 : 1.0;
 
     if (pipeCount >= 2 && this.cyl >= 4) {
       const p0 = pipes[0];
       const d0 = p0.buf[p0.idx];
-      p0.lp = d0 * 0.42 + p0.lp * 0.58;
-      p0.buf[p0.idx] = bankL + bankR * 0.42 + p0.lp * p0.fb * fbScale;
+      p0.lp = d0 * 0.48 + p0.lp * 0.52;
+      p0.buf[p0.idx] = bankL + bankR * 0.38 + p0.lp * p0.fb * fbScale;
       p0.idx = (p0.idx + 1) % p0.len;
 
       const p1 = pipes[1];
       const d1 = p1.buf[p1.idx];
-      p1.lp = d1 * 0.42 + p1.lp * 0.58;
-      p1.buf[p1.idx] = bankR + bankL * 0.42 + p1.lp * p1.fb * fbScale;
+      p1.lp = d1 * 0.48 + p1.lp * 0.52;
+      p1.buf[p1.idx] = bankR + bankL * 0.38 + p1.lp * p1.fb * fbScale;
       p1.idx = (p1.idx + 1) % p1.len;
 
       combSum = (p0.lp + p1.lp) * 0.65;
@@ -401,7 +493,7 @@ class EngineProcessor extends AudioWorkletProcessor {
       for (let p = 0; p < pipeCount; p++) {
         const pipe = pipes[p];
         const delayed = pipe.buf[pipe.idx];
-        pipe.lp = delayed * 0.42 + pipe.lp * 0.58;
+        pipe.lp = delayed * 0.48 + pipe.lp * 0.52;
         pipe.buf[pipe.idx] = s + pipe.lp * pipe.fb * fbScale;
         pipe.idx = (pipe.idx + 1) % pipe.len;
         combSum += pipe.lp;
@@ -409,18 +501,19 @@ class EngineProcessor extends AudioWorkletProcessor {
       combSum /= pipeCount;
     }
 
-    const effDirect = isOverrun ? Math.min(0.86, this.direct + 0.32) : this.direct;
-    const mixed = effDirect * s + (pipeCount > 0 ? combSum * (1.2 - effDirect * 0.4) : 0);
+    const effDirect = isOverrun ? Math.min(0.66, this.direct + 0.14) : this.direct;
+    const metalSig = crispSum > 0.0001 ? stepBiquad(this.metalBp, crispSum) * 0.26 : 0;
+    const mixed = effDirect * s + (pipeCount > 0 ? combSum * (1.22 - effDirect * 0.4) : 0) + metalSig;
 
-    const curWarmAlpha = (isOverrun ? Math.min(0.54, warmAlpha + 0.15) : warmAlpha) * 0.58;
+    const curWarmAlpha = (isOverrun ? Math.min(0.60, Math.max(0.42, warmAlpha)) : Math.min(0.68, warmAlpha + coldBark * 0.22)) * 0.66;
     this.warmLp += curWarmAlpha * (mixed - this.warmLp);
-    const shaped = Math.tanh(this.warmLp * 1.18);
+    const shaped = Math.tanh((this.warmLp + 0.08 * this.warmLp * this.warmLp) * (isOverrun ? 1.26 : 1.18));
 
     const y = shaped - this.dcX1 + 0.9975 * this.dcY1;
     this.dcX1 = shaped;
     this.dcY1 = y;
 
-    this.aaLp += 0.62 * (y - this.aaLp);
+    this.aaLp += 0.68 * (y - this.aaLp);
     return this.aaLp;
   }
 
@@ -431,6 +524,7 @@ class EngineProcessor extends AudioWorkletProcessor {
     const rpm = parameters.rpm[0];
     const load = parameters.load[0];
     const overrun = parameters.overrun[0];
+    const coldBark = parameters.coldBark ? parameters.coldBark[0] : 0;
 
     if (rpm < 40) {
       out.fill(0);
@@ -449,12 +543,12 @@ class EngineProcessor extends AudioWorkletProcessor {
     }
 
     const dtOs = 0.5 / sampleRate;
-    const baseTau = Math.max(0.00085, Math.min(this.maxTau, (this.width * 138) / (Math.max(rpm, 280) * this.cyl)));
-    const warmAlpha = Math.min(0.66, 0.18 + load * 0.24 + Math.min(1, rpm / 7000) * 0.22);
+    const baseTau = Math.max(0.00085, Math.min(this.maxTau, (this.width * 136) / (Math.max(rpm, 280) * this.cyl)));
+    const warmAlpha = Math.min(0.66, 0.2 + load * 0.24 + Math.min(1, rpm / 7000) * 0.22);
 
     for (let n = 0; n < out.length; n++) {
-      const s1 = this.stepSubsample(rpm, load, overrun, dtOs, baseTau, warmAlpha, isOverrun);
-      const s2 = this.stepSubsample(rpm, load, overrun, dtOs, baseTau, warmAlpha, isOverrun);
+      const s1 = this.stepSubsample(rpm, load, overrun, coldBark, dtOs, baseTau, warmAlpha, isOverrun);
+      const s2 = this.stepSubsample(rpm, load, overrun, coldBark, dtOs, baseTau, warmAlpha, isOverrun);
       out[n] = (s1 + s2) * 0.36;
     }
 

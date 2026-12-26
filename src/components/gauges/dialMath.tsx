@@ -1,7 +1,7 @@
 import React from 'react';
 
 export function pt(cx: number, cy: number, r: number, clockDeg: number) {
-  // clockDeg: 0° = 正上方 12 点钟，顺时针为正，符合汽车仪表盘标准角度定义
+  // clockDeg: 0° = 正上方 12 点钟，顺时针为正
   const rad = (clockDeg * Math.PI) / 180;
   return {
     x: cx + r * Math.sin(rad),
@@ -17,22 +17,22 @@ export function arcPath(cx: number, cy: number, r: number, startClockDeg: number
   return `M ${s.x.toFixed(1)} ${s.y.toFixed(1)} A ${r} ${r} 0 ${large} ${sweep} ${e.x.toFixed(1)} ${e.y.toFixed(1)}`;
 }
 
-/** 共用高级金属/碳纤维渐变与发光滤镜 defs */
-export const SharedClusterDefs: React.FC = () => (
+/** 百万级超跑 OLED 流光座舱共用 defs（金属渐变、流光霓虹滤镜、放射光栅、透视网格） */
+export const SharedClusterDefs: React.FC<{ accent?: string }> = ({ accent = '#f59e0b' }) => (
   <defs>
     <linearGradient id="chromeRing" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stopColor="#94a3b8" />
-      <stop offset="28%" stopColor="#334155" />
-      <stop offset="52%" stopColor="#e2e8f0" />
-      <stop offset="78%" stopColor="#1e293b" />
-      <stop offset="100%" stopColor="#64748b" />
+      <stop offset="0%" stopColor="#e2e8f0" />
+      <stop offset="30%" stopColor="#475569" />
+      <stop offset="55%" stopColor="#ffffff" />
+      <stop offset="80%" stopColor="#1e293b" />
+      <stop offset="100%" stopColor="#94a3b8" />
     </linearGradient>
     <linearGradient id="crimsonRing" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stopColor="#f43f5e" />
+      <stop offset="0%" stopColor="#fb7185" />
       <stop offset="32%" stopColor="#4c0519" />
-      <stop offset="55%" stopColor="#fb7185" />
+      <stop offset="55%" stopColor="#fda4af" />
       <stop offset="82%" stopColor="#26050d" />
-      <stop offset="100%" stopColor="#be123c" />
+      <stop offset="100%" stopColor="#e11d48" />
     </linearGradient>
     <linearGradient id="goldRing" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stopColor="#fde047" />
@@ -41,46 +41,296 @@ export const SharedClusterDefs: React.FC = () => (
       <stop offset="82%" stopColor="#422006" />
       <stop offset="100%" stopColor="#ca8a04" />
     </linearGradient>
-    <radialGradient id="deepBarrel" cx="50%" cy="42%" r="58%">
-      <stop offset="0%" stopColor="#1c2331" />
-      <stop offset="68%" stopColor="#0d1119" />
-      <stop offset="92%" stopColor="#07090e" />
-      <stop offset="100%" stopColor="#040508" />
+    <radialGradient id="deepBarrel" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stopColor="#1b2230" />
+      <stop offset="58%" stopColor="#090d14" />
+      <stop offset="92%" stopColor="#04060a" />
+      <stop offset="100%" stopColor="#020305" />
     </radialGradient>
-    <radialGradient id="redBarrel" cx="50%" cy="42%" r="58%">
-      <stop offset="0%" stopColor="#2a0d14" />
-      <stop offset="62%" stopColor="#12070a" />
-      <stop offset="94%" stopColor="#080305" />
-      <stop offset="100%" stopColor="#040203" />
+    <radialGradient id="redBarrel" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stopColor="#2d0c14" />
+      <stop offset="58%" stopColor="#0e0508" />
+      <stop offset="94%" stopColor="#050203" />
+      <stop offset="100%" stopColor="#020102" />
     </radialGradient>
-    <radialGradient id="porscheYellowFace" cx="50%" cy="40%" r="58%">
-      <stop offset="0%" stopColor="#2e2a17" />
-      <stop offset="58%" stopColor="#16150f" />
-      <stop offset="92%" stopColor="#0b0b0d" />
-      <stop offset="100%" stopColor="#060608" />
+    <radialGradient id="porscheYellowFace" cx="50%" cy="44%" r="58%">
+      <stop offset="0%" stopColor="#2e2712" />
+      <stop offset="58%" stopColor="#12100a" />
+      <stop offset="92%" stopColor="#070708" />
+      <stop offset="100%" stopColor="#040405" />
     </radialGradient>
+    <linearGradient id="pedestalMetal" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stopColor="rgba(203,213,225,0.04)" />
+      <stop offset="38%" stopColor="rgba(148,163,184,0.22)" />
+      <stop offset="78%" stopColor="rgba(226,232,240,0.52)" />
+      <stop offset="100%" stopColor="rgba(248,250,252,0.72)" />
+    </linearGradient>
     <linearGradient id="glassGlare" x1="15%" y1="0%" x2="75%" y2="100%">
-      <stop offset="0%" stopColor="rgba(255,255,255,0.12)" />
-      <stop offset="36%" stopColor="rgba(255,255,255,0.02)" />
+      <stop offset="0%" stopColor="rgba(255,255,255,0.11)" />
+      <stop offset="35%" stopColor="rgba(255,255,255,0.02)" />
       <stop offset="100%" stopColor="rgba(255,255,255,0)" />
     </linearGradient>
+    <linearGradient id="oledScreenBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stopColor="#030508" />
+      <stop offset="55%" stopColor="#070b12" />
+      <stop offset="100%" stopColor="#0b1019" />
+    </linearGradient>
+    <linearGradient id="ambientArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stopColor={accent} stopOpacity="0.2" />
+      <stop offset="18%" stopColor={accent} stopOpacity="0.95" />
+      <stop offset="50%" stopColor="#ffffff" stopOpacity="0.92" />
+      <stop offset="82%" stopColor={accent} stopOpacity="0.95" />
+      <stop offset="100%" stopColor={accent} stopOpacity="0.2" />
+    </linearGradient>
+    <radialGradient id="ambientFloorGlow" cx="50%" cy="100%" r="58%">
+      <stop offset="0%" stopColor={accent} stopOpacity="0.26" />
+      <stop offset="55%" stopColor={accent} stopOpacity="0.06" />
+      <stop offset="100%" stopColor={accent} stopOpacity="0" />
+    </radialGradient>
     <pattern id="carbonPattern" width="8" height="8" patternUnits="userSpaceOnUse">
-      <rect width="8" height="8" fill="#0d1016" />
-      <rect width="4" height="4" fill="#141923" />
-      <rect x="4" y="4" width="4" height="4" fill="#141923" />
-      <rect x="0" y="4" width="4" height="2" fill="#0a0c11" />
-      <rect x="4" y="0" width="4" height="2" fill="#0a0c11" />
+      <rect width="8" height="8" fill="#090c11" />
+      <rect width="4" height="4" fill="#121721" />
+      <rect x="4" y="4" width="4" height="4" fill="#121721" />
     </pattern>
-    <filter id="needleGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="0" stdDeviation="3.5" floodColor="#ff3b30" floodOpacity="0.72" />
+    <filter id="needleGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor="#ff3b30" floodOpacity="0.88" />
+    </filter>
+    <filter id="ambientGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
     </filter>
     <filter id="cyanGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor="#00c2ff" floodOpacity="0.65" />
+      <feDropShadow dx="0" dy="0" stdDeviation="4.5" floodColor="#00c2ff" floodOpacity="0.72" />
     </filter>
   </defs>
 );
 
-/** 多层立体金属炮筒表壳（外圈倒角 + 深凹槽 + 玻璃反光罩） */
+/** 3D 透视数字座舱微网格 + 底部流光氛围灯弧形轮廓 + 底部发光品牌铭牌 + P R N D 档位灯 */
+export const AmbientCockpitShell: React.FC<{
+  accent: string;
+  brandMark: string;
+  modeText?: string;
+  running: boolean;
+  gear: number;
+  isReverse?: boolean;
+  showCenterNotch?: boolean;
+}> = ({ accent, brandMark, modeText = 'SPORT', running, gear, showCenterNotch = true }) => {
+  const nowStr = new Date().toTimeString().slice(0, 5);
+  return (
+    <g>
+      {/* 纯黑曜石玻璃底板 */}
+      <rect x="4" y="4" width="1192" height="432" rx="24" fill="url(#oledScreenBg)" />
+      {/* 底部柔和氛围灯漫射光晕 */}
+      <rect x="4" y="210" width="1192" height="226" rx="24" fill="url(#ambientFloorGlow)" />
+
+      {/* 左右 3D 透视精密微网格（营造百万超跑 OLED 全液晶纵深感） */}
+      <g stroke="rgba(148,163,184,0.09)" strokeWidth="1">
+        {[175, 205, 238, 274, 314, 356].map((y, idx) => (
+          <path key={`hl-${idx}`} d={`M 26 ${y + 22} Q 220 ${y - 6} 415 ${y + 10}`} fill="none" />
+        ))}
+        {[175, 205, 238, 274, 314, 356].map((y, idx) => (
+          <path key={`hr-${idx}`} d={`M 1174 ${y + 22} Q 980 ${y - 6} 785 ${y + 10}`} fill="none" />
+        ))}
+        {[70, 130, 195, 265, 335].map((x, idx) => (
+          <line key={`vl-${idx}`} x1={x} y1="168" x2={x - 32} y2="372" opacity="0.7" />
+        ))}
+        {[865, 935, 1005, 1070, 1130].map((x, idx) => (
+          <line key={`vr-${idx}`} x1={x} y1="168" x2={x + 32} y2="372" opacity="0.7" />
+        ))}
+      </g>
+
+      {/* 顶部左上角驾驶模式 & 右上角时钟 */}
+      <text x="58" y="44" fill="#e2e8f0" fontSize="18" fontWeight="800" fontStyle="italic" letterSpacing="2">
+        {modeText}
+      </text>
+      <text x="1142" y="44" textAnchor="end" fill="#cbd5e1" fontSize="17" fontWeight="700" letterSpacing="1">
+        {nowStr}
+      </text>
+
+      {/* 底部标志性流光氛围灯弧形轮廓（带柔和霓虹光晕） */}
+      {showCenterNotch ? (
+        <g>
+          <path
+            d="M 14 282 L 14 344 Q 14 378 52 378 L 288 378 Q 332 378 358 398 Q 374 410 412 410 L 788 410 Q 826 410 842 398 Q 868 378 912 378 L 1148 378 Q 1186 378 1186 344 L 1186 282"
+            fill="none"
+            stroke={accent}
+            strokeWidth="5"
+            opacity="0.32"
+            filter="url(#ambientGlow)"
+          />
+          <path
+            d="M 14 282 L 14 344 Q 14 378 52 378 L 288 378 Q 332 378 358 398 Q 374 410 412 410 L 788 410 Q 826 410 842 398 Q 868 378 912 378 L 1148 378 Q 1186 378 1186 344 L 1186 282"
+            fill="none"
+            stroke="url(#ambientArcGrad)"
+            strokeWidth="2.4"
+          />
+          {/* 中央底部金属黑底铭牌托盘 */}
+          <path
+            d="M 412 374 L 788 374 L 762 416 L 438 416 Z"
+            fill="#070a10"
+            stroke="rgba(255,255,255,0.1)"
+            strokeWidth="1.2"
+          />
+          <text
+            x="600"
+            y="404"
+            textAnchor="middle"
+            fill="#f1f5f9"
+            fontSize="24"
+            fontWeight="900"
+            fontStyle="italic"
+            letterSpacing="4"
+          >
+            {brandMark}
+          </text>
+        </g>
+      ) : (
+        <g>
+          <path
+            d="M 14 290 L 14 392 Q 14 422 50 422 L 1150 422 Q 1186 422 1186 392 L 1186 290"
+            fill="none"
+            stroke={accent}
+            strokeWidth="5"
+            opacity="0.3"
+            filter="url(#ambientGlow)"
+          />
+          <path
+            d="M 14 290 L 14 392 Q 14 422 50 422 L 1150 422 Q 1186 422 1186 392 L 1186 290"
+            fill="none"
+            stroke="url(#ambientArcGrad)"
+            strokeWidth="2.4"
+          />
+        </g>
+      )}
+
+      {/* 右下角 P R N D / M 挡位指示灯 */}
+      <g transform="translate(888 394)">
+        {['P', 'R', 'N', 'D'].map((gChar, i) => {
+          const isActive = (!running && gChar === 'P') || (running && gChar === 'D');
+          return (
+            <g key={gChar} transform={`translate(${i * 34} 0)`}>
+              {isActive && (
+                <rect x="-12" y="-15" width="24" height="24" rx="5" fill="none" stroke={accent} strokeWidth="2" />
+              )}
+              <text
+                x="0"
+                y="4"
+                textAnchor="middle"
+                fill={isActive ? '#ffffff' : '#64748b'}
+                fontSize="17"
+                fontWeight="800"
+              >
+                {gChar}
+              </text>
+            </g>
+          );
+        })}
+        {running && (
+          <text x="150" y="4" fill={accent} fontSize="16" fontWeight="900" fontStyle="italic">
+            M{gear}
+          </text>
+        )}
+      </g>
+    </g>
+  );
+};
+
+/** 超跑放射微光栅射线底纹（复刻 AMG / 保时捷原厂全液晶主表中心的细腻金属拉丝放射感） */
+export const SunburstRays: React.FC<{ cx: number; cy: number; r: number; count?: number }> = ({
+  cx,
+  cy,
+  r,
+  count = 64
+}) => (
+  <g opacity="0.16" stroke="#cbd5e1" strokeWidth="1">
+    {Array.from({ length: count }, (_, i) => {
+      const deg = (i / count) * 360;
+      const p1 = pt(cx, cy, r * 0.24, deg);
+      const p2 = pt(cx, cy, r * 0.94, deg);
+      return <line key={i} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} />;
+    })}
+  </g>
+);
+
+/** 右侧精密分段 LED 进度格条（SIM LOAD / BRAKE / RPM / BOOST） */
+export const SegmentedLedBar: React.FC<{
+  x: number;
+  y: number;
+  width?: number;
+  label: string;
+  valueText: string;
+  ratio: number; // 0~1
+  accent: string;
+  segments?: number;
+  dangerFrom?: number;
+}> = ({ x, y, width = 276, label, valueText, ratio, accent, segments = 32, dangerFrom = 0.82 }) => {
+  const clamped = Math.max(0, Math.min(1, ratio));
+  const litCount = Math.round(clamped * segments);
+  const gap = 2.6;
+  const segW = (width - gap * (segments - 1)) / segments;
+  return (
+    <g>
+      <text x={x} y={y} fill="#cbd5e1" fontSize="14" fontWeight="800" fontStyle="italic" letterSpacing="1.2">
+        {label}
+      </text>
+      <text x={x + width} y={y} textAnchor="end" fill="#f8fafc" fontSize="15" fontWeight="800">
+        {valueText}
+      </text>
+      <rect x={x} y={y + 8} width={width} height="13" rx="3" fill="rgba(255,255,255,0.05)" />
+      {Array.from({ length: segments }, (_, i) => {
+        const frac = i / segments;
+        const isLit = i < litCount;
+        const fill = !isLit ? 'rgba(148,163,184,0.22)' : frac >= dangerFrom ? '#ff2a3c' : accent;
+        return (
+          <rect
+            key={i}
+            x={x + i * (segW + gap)}
+            y={y + 9.5}
+            width={Math.max(2, segW)}
+            height="10"
+            rx="1.2"
+            fill={fill}
+          />
+        );
+      })}
+    </g>
+  );
+};
+
+/** 左侧极简赛用遥测信息行（模仿 AMG / 超跑 OLED 左侧行车遥测） */
+export const TelemetryRows: React.FC<{
+  x: number;
+  y: number;
+  width?: number;
+  title: string;
+  rows: [string, string][];
+  accent: string;
+}> = ({ x, y, width = 264, title, rows, accent }) => (
+  <g>
+    <text x={x} y={y} fill="#f1f5f9" fontSize="17" fontWeight="800" fontStyle="italic" letterSpacing="2">
+      {title}
+    </text>
+    {rows.map(([k, v], i) => {
+      const ry = y + 48 + i * 44;
+      return (
+        <g key={k}>
+          <line x1={x} y1={ry - 24} x2={x + width} y2={ry - 24} stroke="rgba(148,163,184,0.16)" strokeWidth="1" />
+          <text x={x} y={ry} fill="#94a3b8" fontSize="14" fontWeight="700" fontStyle="italic" letterSpacing="1">
+            {k}
+          </text>
+          <text x={x + width} y={ry} textAnchor="end" fill={i === 0 ? accent : '#f8fafc'} fontSize="16" fontWeight="800" fontStyle="italic">
+            {v}
+          </text>
+        </g>
+      );
+    })}
+  </g>
+);
+
+/** 多层立体金属炮筒表壳（新增可选流光氛围外环 + 放射微光栅底纹） */
 export const MetallicBezel: React.FC<{
   cx: number;
   cy: number;
@@ -88,25 +338,37 @@ export const MetallicBezel: React.FC<{
   ringFill?: string;
   faceFill?: string;
   carbon?: boolean;
-}> = ({ cx, cy, r, ringFill = 'url(#chromeRing)', faceFill = 'url(#deepBarrel)', carbon = false }) => (
+  glowColor?: string;
+  sunburst?: boolean;
+}> = ({
+  cx,
+  cy,
+  r,
+  ringFill = 'url(#chromeRing)',
+  faceFill = 'url(#deepBarrel)',
+  carbon = false,
+  glowColor,
+  sunburst = true
+}) => (
   <g>
-    <circle cx={cx} cy={cy} r={r + 12} fill="#05070b" />
-    <circle cx={cx} cy={cy} r={r + 9} fill="none" stroke={ringFill} strokeWidth="7" />
-    <circle cx={cx} cy={cy} r={r + 4} fill="none" stroke="#05070b" strokeWidth="4" />
+    {glowColor && (
+      <circle cx={cx} cy={cy} r={r + 8} fill="none" stroke={glowColor} strokeWidth="7" opacity="0.52" filter="url(#ambientGlow)" />
+    )}
+    <circle cx={cx} cy={cy} r={r + 10} fill="#04060a" />
+    <circle cx={cx} cy={cy} r={r + 7} fill="none" stroke={glowColor || ringFill} strokeWidth="3.5" />
+    <circle cx={cx} cy={cy} r={r + 3} fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="1.5" />
     <circle cx={cx} cy={cy} r={r} fill={faceFill} />
-    {carbon && <circle cx={cx} cy={cy} r={r - 3} fill="url(#carbonPattern)" opacity="0.58" />}
-    {/* 同心微拉丝底纹 */}
-    <circle cx={cx} cy={cy} r={r * 0.72} fill="none" stroke="rgba(255,255,255,0.035)" strokeWidth="1.5" />
-    <circle cx={cx} cy={cy} r={r * 0.45} fill="none" stroke="rgba(255,255,255,0.03)" strokeWidth="1" />
-    {/* 顶部玻璃漫反射高光 */}
+    {carbon && <circle cx={cx} cy={cy} r={r - 2} fill="url(#carbonPattern)" opacity="0.52" />}
+    {sunburst && <SunburstRays cx={cx} cy={cy} r={r} />}
+    <circle cx={cx} cy={cy} r={r * 0.7} fill="none" stroke="rgba(255,255,255,0.04)" strokeWidth="1.2" />
     <path
-      d={`M ${cx - r * 0.82} ${cy - r * 0.25} A ${r * 0.88} ${r * 0.88} 0 0 1 ${cx + r * 0.82} ${cy - r * 0.25} Q ${cx} ${cy - r * 0.46} ${cx - r * 0.82} ${cy - r * 0.25} Z`}
+      d={`M ${cx - r * 0.84} ${cy - r * 0.24} A ${r * 0.88} ${r * 0.88} 0 0 1 ${cx + r * 0.84} ${cy - r * 0.24} Q ${cx} ${cy - r * 0.48} ${cx - r * 0.84} ${cy - r * 0.24} Z`}
       fill="url(#glassGlare)"
     />
   </g>
 );
 
-/** 高精密刻度与数字生成器（主刻度、半刻度、细刻度 + 红区 + 高清抗锯齿数字） */
+/** 高精密刻度与数字生成器 */
 export const DialTicks: React.FC<{
   cx: number;
   cy: number;
@@ -130,11 +392,11 @@ export const DialTicks: React.FC<{
   labels,
   subdivisions = 4,
   redFromIndex = 999,
-  numberColor = '#e6edf7',
+  numberColor = '#f1f5f9',
   redColor = '#ff2a3c',
-  fontSize = 21,
-  labelOffset = 38,
-  italic = false
+  fontSize = 22,
+  labelOffset = 40,
+  italic = true
 }) => {
   const majorCount = labels.length - 1;
   const total = majorCount * subdivisions;
@@ -148,9 +410,9 @@ export const DialTicks: React.FC<{
     const majorIdx = i / subdivisions;
     const isRed = majorIdx >= redFromIndex;
 
-    const pOut = pt(cx, cy, r - 6, deg);
-    const len = isMajor ? 18 : isMid ? 12 : 7;
-    const pIn = pt(cx, cy, r - 6 - len, deg);
+    const pOut = pt(cx, cy, r - 5, deg);
+    const len = isMajor ? 20 : isMid ? 13 : 8;
+    const pIn = pt(cx, cy, r - 5 - len, deg);
 
     items.push(
       <line
@@ -159,8 +421,8 @@ export const DialTicks: React.FC<{
         y1={pOut.y}
         x2={pIn.x}
         y2={pIn.y}
-        stroke={isRed ? redColor : isMajor ? '#f8fafc' : isMid ? 'rgba(226,232,240,0.65)' : 'rgba(148,163,184,0.38)'}
-        strokeWidth={isMajor ? 3 : isMid ? 2 : 1.3}
+        stroke={isRed ? redColor : isMajor ? '#ffffff' : isMid ? 'rgba(226,232,240,0.72)' : 'rgba(148,163,184,0.42)'}
+        strokeWidth={isMajor ? 3.2 : isMid ? 2 : 1.3}
         strokeLinecap="round"
       />
     );
@@ -187,7 +449,7 @@ export const DialTicks: React.FC<{
   return <g>{items}</g>;
 };
 
-/** 真实带尾端配重、金属中心帽与背光发光体的汽车指针 */
+/** 炫酷超跑背光刀锋指针（支持无中心帽直插大表或带金属轴帽） */
 export const RealNeedle: React.FC<{
   cx: number;
   cy: number;
@@ -196,33 +458,34 @@ export const RealNeedle: React.FC<{
   angleDeg: number;
   color?: string;
   lit?: boolean;
-}> = ({ cx, cy, length, tail = 28, angleDeg, color = '#ff3b30', lit = true }) => (
+  hideHub?: boolean;
+}> = ({ cx, cy, length, tail = 28, angleDeg, color = '#ff3b30', lit = true, hideHub = false }) => (
   <g transform={`rotate(${angleDeg.toFixed(1)} ${cx} ${cy})`} opacity={lit ? 1 : 0.35}>
-    {/* 实体投影 */}
     <polygon
-      points={`${cx - 5},${cy + tail} ${cx + 5},${cy + tail} ${cx + 1.8},${cy - length} ${cx - 1.8},${cy - length}`}
-      fill="rgba(0,0,0,0.65)"
+      points={`${cx - 5.2},${cy + tail} ${cx + 5.2},${cy + tail} ${cx + 1.8},${cy - length} ${cx - 1.8},${cy - length}`}
+      fill="rgba(0,0,0,0.72)"
       transform="translate(3 4)"
     />
-    {/* 发光导光主针 */}
     <polygon
-      points={`${cx - 4.8},${cy + tail} ${cx + 4.8},${cy + tail} ${cx + 1.4},${cy - length} ${cx - 1.4},${cy - length}`}
+      points={`${cx - 4.8},${cy + tail} ${cx + 4.8},${cy + tail} ${cx + 1.5},${cy - length} ${cx - 1.5},${cy - length}`}
       fill={color}
       filter={lit ? 'url(#needleGlow)' : undefined}
     />
-    {/* 中央高亮导光芯 */}
     <line
       x1={cx}
-      y1={cy + tail * 0.4}
+      y1={cy + tail * 0.35}
       x2={cx}
       y2={cy - length + 4}
-      stroke="rgba(255,255,255,0.65)"
-      strokeWidth="1.2"
+      stroke="rgba(255,255,255,0.8)"
+      strokeWidth="1.4"
       strokeLinecap="round"
     />
-    {/* 金属拉丝中心帽 */}
-    <circle cx={cx} cy={cy} r="17" fill="#0b0e14" stroke="url(#chromeRing)" strokeWidth="3.5" />
-    <circle cx={cx} cy={cy} r="7" fill="#1f2937" stroke="rgba(255,255,255,0.22)" strokeWidth="1" />
+    {!hideHub && (
+      <>
+        <circle cx={cx} cy={cy} r="17" fill="#090c12" stroke="url(#chromeRing)" strokeWidth="3.2" />
+        <circle cx={cx} cy={cy} r="7" fill="#1f2937" stroke="rgba(255,255,255,0.28)" strokeWidth="1" />
+      </>
+    )}
   </g>
 );
 

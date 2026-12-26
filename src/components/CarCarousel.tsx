@@ -23,6 +23,30 @@ export const CarCarousel: React.FC<Props> = React.memo(({ cars, selectedId, onSe
   const [group, setGroup] = useState<GroupFilter>('all');
   const trackRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const dragStateRef = useRef<{ active: boolean; startX: number; startLeft: number; moved: boolean }>({
+    active: false,
+    startX: 0,
+    startLeft: 0,
+    moved: false
+  });
+
+  // 原生非被动滚轮监听：鼠标悬停车库滚轮上下滚 -> 100% 接管为丝滑横向滚动且不带动页面上下跑！
+  useEffect(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      const primary = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (Math.abs(primary) < 1) return;
+      const canScrollLeft = el.scrollLeft > 0;
+      const canScrollRight = el.scrollLeft < el.scrollWidth - el.clientWidth - 1;
+      if ((primary < 0 && canScrollLeft) || (primary > 0 && canScrollRight)) {
+        e.preventDefault();
+        el.scrollLeft += primary * 1.65;
+      }
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   const visibleCars = useMemo(() => {
     if (group === 'all') return cars;
@@ -101,10 +125,31 @@ export const CarCarousel: React.FC<Props> = React.memo(({ cars, selectedId, onSe
         <div
           ref={trackRef}
           className="car-carousel-track"
-          onWheel={(e) => {
-            if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && trackRef.current) {
-              trackRef.current.scrollLeft += e.deltaY * 1.1;
+          onPointerDown={(e) => {
+            if (e.pointerType !== 'mouse' || e.button !== 0 || !trackRef.current) return;
+            dragStateRef.current = {
+              active: true,
+              startX: e.clientX,
+              startLeft: trackRef.current.scrollLeft,
+              moved: false
+            };
+          }}
+          onPointerMove={(e) => {
+            if (!dragStateRef.current.active || !trackRef.current) return;
+            const dx = e.clientX - dragStateRef.current.startX;
+            if (Math.abs(dx) > 6) dragStateRef.current.moved = true;
+            if (dragStateRef.current.moved) {
+              trackRef.current.scrollLeft = dragStateRef.current.startLeft - dx;
             }
+          }}
+          onPointerUp={() => {
+            dragStateRef.current.active = false;
+          }}
+          onPointerCancel={() => {
+            dragStateRef.current.active = false;
+          }}
+          onPointerLeave={() => {
+            dragStateRef.current.active = false;
           }}
         >
           {visibleCars.map((car) => {
@@ -117,7 +162,13 @@ export const CarCarousel: React.FC<Props> = React.memo(({ cars, selectedId, onSe
                 }}
                 className={`car-slide-card ${selected ? 'selected' : ''} ${car.isRecorded ? 'is-recorded' : ''}`}
                 style={{ '--car-accent': car.accent } as React.CSSProperties}
-                onClick={() => onSelect(car.id)}
+                onClick={() => {
+                  if (dragStateRef.current.moved) {
+                    dragStateRef.current.moved = false;
+                    return;
+                  }
+                  onSelect(car.id);
+                }}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {

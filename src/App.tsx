@@ -57,6 +57,8 @@ function loadSavedPedalConfig(): PedalConfig {
 
 const DEFAULT_SETTINGS: AudioSettings = {
   volume: 1.05,
+  accelVolume: 1.0,
+  coastVolume: 1.0,
   subBass: 0.25,
   intensity: 0.82,
   tone: 0.15,
@@ -270,7 +272,7 @@ export const App: React.FC = () => {
     if (getNativeIosBridge()) return;
     const warmUp = () => {
       const urls = [
-        '/worklets/engine-processor.js?v=8',
+        '/worklets/engine-processor.js?v=14',
         '/samples/pops/manifest.json',
         '/samples/tractor_195/manifest.json?v=5',
         '/samples/tractor_195/starter.wav',
@@ -291,6 +293,15 @@ export const App: React.FC = () => {
         .then((r) => (r.ok ? r.json() : null))
         .then((m: { loops?: { file: string }[] } | null) => {
           m?.loops?.forEach((l) => void fetch(`/samples/i3_iconic/${l.file}?v=5`).catch(() => {}));
+        })
+        .catch(() => {});
+      void fetch('/samples/starters/manifest.json')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m: { packs?: Record<string, { file: string }> } | null) => {
+          if (!m?.packs) return;
+          Object.values(m.packs).forEach((pk) => {
+            void fetch(`/samples/starters/${pk.file}`, { priority: 'low' } as RequestInit).catch(() => {});
+          });
         })
         .catch(() => {});
     };
@@ -754,7 +765,7 @@ export const App: React.FC = () => {
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp = `${pad(nowDate.getMonth() + 1)}${pad(nowDate.getDate())}_${pad(nowDate.getHours())}${pad(nowDate.getMinutes())}`;
     const filename = `BimmerRoar_${preset.id}_${stamp}.csv`;
-    const header = `# BimmerRoar v1.8.2 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const header = `# BimmerRoar v1.8.3 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
     const text = header + rows.join('\n');
 
     const iosBridge = getNativeIosBridge();
@@ -1137,6 +1148,36 @@ export const App: React.FC = () => {
                   step={0.05}
                   value={settings.volume}
                   onChange={(v) => setSettings((s) => ({ ...s, volume: v }))}
+                />
+              </div>
+
+              <div className="slider-field">
+                <div className="field-row">
+                  <span>加油声浪音量（踩油门加速响度）</span>
+                  <strong>{Math.round((settings.accelVolume ?? 1) * 100)}%</strong>
+                </div>
+                <TouchSlider
+                  ariaLabel="加油声浪音量"
+                  min={0.2}
+                  max={1.6}
+                  step={0.05}
+                  value={settings.accelVolume ?? 1}
+                  onChange={(v) => setSettings((s) => ({ ...s, accelVolume: v }))}
+                />
+              </div>
+
+              <div className="slider-field">
+                <div className="field-row">
+                  <span>收油滑行音量（松油减速反拖响度，0% 为滑行静音）</span>
+                  <strong>{Math.round((settings.coastVolume ?? 1) * 100)}%</strong>
+                </div>
+                <TouchSlider
+                  ariaLabel="收油滑行音量"
+                  min={0}
+                  max={1.6}
+                  step={0.05}
+                  value={settings.coastVolume ?? 1}
+                  onChange={(v) => setSettings((s) => ({ ...s, coastVolume: v }))}
                 />
               </div>
 

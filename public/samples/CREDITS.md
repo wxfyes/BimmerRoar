@@ -37,3 +37,12 @@ Creative Commons Attribution 3.0 licence (https://creativecommons.org/licenses/b
 ## tractor_195 (Real Single-Cylinder Diesel Tractor)
 - "old Eicher tractor.wav" by viertelnachvier, CC BY, https://freesound.org/people/viertelnachvier/sounds/157822/ (changes: single-cylinder ignition crank, idle & full-throttle rev excerpts looped, high-pass filtered, level-normalized)
 - "diesel_pump_stationary_ext.wav" by Anton, CC BY, https://freesound.org/people/Anton/sounds/105291/ (changes: steady single-cylinder diesel mid-RPM on/off loops phase-aligned and level-normalized)
+
+## starters (Clean Studio-Grade Ignition Starters, Freesound CC0/CC-BY)
+- `bmw_i6`: "engine start BMW 320 VG91.wav" (Freesound #57939)
+- `v8_german`: "Starting of Ford V8 5 Liter engine" (Freesound #455925)
+- `v8_muscle`: "V8 Dodge RAM 1500 Engine Starting & Idling" (Freesound #760152)
+- `v12_exotic`: "Lamborghini Gallardo.wav" (Freesound #222607)
+- `v8_flatplane`: "Lambo Start Up Sound" (Freesound #564373)
+- `boxer_f6`: "Sports car starting" (Freesound #400871)
+- `i4_i5_perf`: "BMW 114i E87 Engine Start Idle Off.wav" (Freesound #425493)

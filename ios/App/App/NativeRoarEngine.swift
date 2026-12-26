@@ -216,6 +216,8 @@ struct NativeAudioFrameParams {
     var combScGain: Float = 0
     var combIntakeGain: Float = 0
     var combPopsEnabled: Bool = false
+    var combColdBark: Float = 0
+    var combCruiseCalm: Float = 0
 
     // EV-Jet 纯电科幻宽体机起飞模式参数
     var jetFundHz: Float = 60
@@ -275,6 +277,8 @@ private struct PulseVoice {
     var amp: Float = 0
     var noise: Float = 0
     var knock: Float = 0
+    var crisp: Float = 0
+    var kind: Int = 0
 }
 
 // MARK: - 宝马 i3 原生高保真立体声声浪引擎（零削波失真、动态硬件采样率对齐、锁屏/CarPlay/汽水音乐 100% 稳定混音）
@@ -297,6 +301,15 @@ final class NativeRoarEngine {
     private var popSampleRates: [Double] = []
     private var tractorStarterSamples: [Float] = []
     private var tractorStarterRate: Double = 24000.0
+    private var starterPackCache: [String: (samples: [Float], sr: Double)] = [:]
+    // 排气管清脆金属共振峰 + 温暖尾喉微气流 + 非周期 OU 有机怠速游走
+    private var rtCombMetalBp = BiquadFilter()
+    private var rtCombAirBp = BiquadFilter()
+    private var rtOuRpm: Float = 0
+    private var rtOuSlow: Float = 0
+    private var rtOuAmp: Float = 0
+    private var rtOuCounter: Int = 0
+    private var rtNextGurgle: Float = 0.08
 
     // 主线程写入、音频线程 tryLock 读取的共享目标状态
     private var sharedParams = NativeAudioFrameParams()
@@ -697,41 +710,44 @@ final class NativeRoarEngine {
         enqueueOneShot(samples: buf, rate: 1.0, gain: max(0.05, min(0.38, strength)))
     }
 
-    func playStarter(cylinders: Int, isTractor: Bool = false, gearOrder: Double = 43.0, motorRpm: Double = 215.0) {
+    func playStarter(cylinders: Int, isTractor: Bool = false, gearHz: Double = 410.0, crankHz: Double = 7.2, crankSec: Double = 0.48, starterPackId: String? = nil) {
+        if let sid = starterPackId, !sid.isEmpty {
+            if let cached = starterPackCache[sid], !cached.samples.isEmpty {
+                enqueueOneShot(samples: cached.samples, rate: cached.sr / activeSampleRate, gain: 0.90)
+                return
+            }
+            if let url = Bundle.main.resourceURL?.appendingPathComponent("public/samples/starters/\(sid).wav"),
+               let (pcm, sr) = readMonoFloatWav(url: url), !pcm.isEmpty {
+                starterPackCache[sid] = (samples: pcm, sr: sr)
+                enqueueOneShot(samples: pcm, rate: sr / activeSampleRate, gain: 0.90)
+                return
+            }
+        }
         if isTractor && !tractorStarterSamples.isEmpty {
             let adjRate = tractorStarterRate / activeSampleRate
             enqueueOneShot(samples: tractorStarterSamples, rate: adjRate, gain: 0.92)
             return
         }
         let sr = activeSampleRate
-        let crankSec = isTractor ? 0.95 : (cylinders >= 10 ? 0.40 : (motorRpm < 200 ? 0.48 : 0.43))
-        let tailSec = isTractor ? 0.25 : 0.20
+        let srF = Float(sr)
+        let tailSec = 0.12
         let totalDur = crankSec + tailSec
         let count = Int(sr * totalDur)
         var buf = [Float](repeating: 0, count: count)
-        let cyl = Double(max(1, cylinders))
 
-        let cutoff = isTractor ? 1150.0 : (gearOrder >= 48 ? 1450.0 : 1200.0)
-        let brushHi = isTractor ? 1850.0 : (gearOrder >= 48 ? 4200.0 : 3300.0)
-        let brushLo = isTractor ? 220.0 : (gearOrder >= 48 ? 460.0 : 340.0)
-        let releaseHz = isTractor ? 260.0 : (gearOrder >= 48 ? 580.0 : 440.0)
+        var toothBp = BiquadFilter(); toothBp.setBandPass(freq: Float(gearHz * 2.1), q: 1.1, sr: srF)
+        var bodyBp = BiquadFilter(); bodyBp.setBandPass(freq: Float(gearHz * 0.92), q: 1.0, sr: srF)
+        var brushBp = BiquadFilter(); brushBp.setBandPass(freq: 2850.0, q: 0.9, sr: srF)
+        var compLp = BiquadFilter(); compLp.setLowPass(freq: 260.0, q: 0.85, sr: srF)
+        var clickHp = BiquadFilter(); clickHp.setHighPass(freq: 900.0, q: 0.7, sr: srF)
+        var outHp = BiquadFilter(); outHp.setHighPass(freq: 65.0, q: 0.7, sr: srF)
 
-        let aCut = 1.0 - exp((-2.0 * Double.pi * cutoff) / sr)
-        let aBrushHi = 1.0 - exp((-2.0 * Double.pi * brushHi) / sr)
-        let aBrushLo = 1.0 - exp((-2.0 * Double.pi * brushLo) / sr)
-        let aRpm = 1.0 - exp(-1.0 / (sr * 0.016))
-        let aComp = exp(-1.0 / (sr * 0.024))
-
-        var curRpm = motorRpm * 0.35
-        var crankAngle = 0.0
-        var gearAngle = 0.0
-        var lastStroke = -1
-        var strokeEnv = 0.0
-        var strokeVar = 0.85
-        var bHi = 0.0
-        var bLo = 0.0
-        var lp1 = 0.0
-        var lp2 = 0.0
+        var gearPh = 0.0
+        var beatPh = 0.0
+        var lastBeat = -1
+        var beatEnv: Float = 0
+        var beatRand: Float = 1.0
+        let aBeatDecay = Float(exp(-1.0 / (sr * 0.036)))
         var rng: UInt32 = 0x9E3779B9 ^ UInt32(cylinders * 195)
 
         for i in 0..<count {
@@ -739,50 +755,42 @@ final class NativeRoarEngine {
             let inTail = t >= crankSec
             let tailT = max(0.0, t - crankSec)
 
-            let compWave = pow(0.5 + 0.5 * cos(crankAngle * max(0.5, cyl / 2.0)), isTractor ? 4.0 : 3.0)
-            let rampUp = min(1.0, t / (isTractor ? 0.14 : 0.075))
-            let targetRpm = motorRpm * (0.32 + 0.68 * rampUp) * (inTail ? (1.0 + 0.52 * min(1.0, tailT / 0.07)) : (1.0 - (isTractor ? 0.52 : 0.24) * compWave))
+            let compLobe = 0.5 + 0.5 * cos(beatPh)
+            let compSharp = pow(compLobe, 2.4)
+            let speedMul = inTail
+                ? (1.0 + 0.35 * min(1.0, tailT / 0.05))
+                : (0.82 + 0.18 * min(1.0, t / 0.04)) * (1.0 - 0.095 * compSharp)
 
-            curRpm += aRpm * (targetRpm - curRpm)
-            crankAngle += ((2.0 * Double.pi * curRpm) / 60.0) / sr
-            gearAngle += ((2.0 * Double.pi * curRpm * gearOrder) / 60.0) / sr
+            beatPh += (2.0 * Double.pi * crankHz * speedMul) / sr
+            gearPh += (2.0 * Double.pi * gearHz * speedMul) / sr
 
-            let strokeIdx = Int(floor((crankAngle * max(1.0, cyl)) / (4.0 * Double.pi)))
-            if !inTail && strokeIdx != lastStroke {
-                lastStroke = strokeIdx
+            let bIdx = Int(beatPh / (2.0 * Double.pi))
+            if !inTail && bIdx != lastBeat {
+                lastBeat = bIdx
                 rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
-                strokeEnv = 0.68 + 0.32 * (Double(rng & 0xFFFF) / 65536.0)
+                beatEnv = 0.84 + 0.16 * Float(rng & 0xFFFF) / 65536.0
                 rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
-                strokeVar = 0.76 + 0.24 * (Double(rng & 0xFFFF) / 65536.0)
+                beatRand = 0.90 + 0.10 * Float(rng & 0xFFFF) / 65536.0
             }
-            strokeEnv *= aComp
+            beatEnv *= aBeatDecay
 
             rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
-            let w = (Double(rng & 0xFFFF) / 32768.0) - 1.0
-            bHi += aBrushHi * (w - bHi)
-            bLo += aBrushLo * (w - bLo)
-            let brushBand = bHi - bLo
+            let w = (Float(rng & 0xFFFF) / 32768.0) - 1.0
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5
+            let w2 = (Float(rng & 0xFFFF) / 32768.0) - 1.0
 
-            let solenoid = (0.22 * sin(2.0 * Double.pi * 185.0 * t) + 0.14 * brushBand) * exp(-t / 0.009)
-            let gearTone = 0.13 * sin(gearAngle) + 0.06 * sin(2.0 * gearAngle + 0.4) + 0.028 * sin(3.0 * gearAngle + 1.1)
-            let compThump = bLo * strokeEnv * (isTractor ? 0.62 : 0.28)
-            let releaseTone = inTail ? (0.065 * sin(2.0 * Double.pi * releaseHz * tailT) * exp(-tailT / 0.025)) : 0.0
-            let bodyRaw = (gearTone * (0.58 + 0.42 * compWave) + brushBand * (0.11 + 0.09 * compWave) + compThump) * strokeVar
+            let sol = clickHp.process((w * 0.9 + w2 * 0.5) * Float(exp(-t / 0.0045))) * 0.75
+            let saw = Float(gearPh.truncatingRemainder(dividingBy: 2.0 * Double.pi) / Double.pi) - 1.0
+            let toothExc = (saw * 0.48 + w * 0.52) * (0.32 + 0.68 * beatEnv) * beatRand
+            let gearSig = toothBp.process(toothExc) * 0.95 + bodyBp.process(toothExc) * 0.65
+            let brushSig = brushBp.process(w2 * (0.28 + 0.72 * beatEnv) * beatRand) * 0.42
+            let compSig = compLp.process((w * 0.75 + Float(sin(beatPh)) * 0.45) * beatEnv) * 0.95
 
-            lp1 += aCut * (bodyRaw + solenoid + releaseTone - lp1)
-            lp2 += aCut * (lp1 - lp2)
-
-            var catchBark = 0.0
-            if inTail && tailT < 0.14 {
-                let bEnv = (1.0 - exp(-tailT / 0.004)) * exp(-tailT / 0.045)
-                catchBark = (sin(2.0 * Double.pi * (isTractor ? 95.0 : 112.0) * tailT) * 0.45 + brushBand * 0.55) * bEnv * 0.65
-            }
-
-            let brushHigh = (0.32 * brushBand + 0.055 * sin(4.0 * gearAngle)) * (0.2 + 0.8 * compWave) * strokeVar * min(1.0, t / 0.025)
-            let env = min(1.0, t / 0.004) * (inTail ? exp(-tailT / 0.075) : 1.0) * min(1.0, (totalDur - t) / 0.02)
-            buf[i] = Float(tanh((1.75 * lp2 + brushHigh) * env + catchBark) * 0.88)
+            let env = Float(min(1.0, t / 0.004) * (inTail ? exp(-tailT / 0.038) : 1.0))
+            let raw = outHp.process((gearSig + brushSig + compSig) * env + sol)
+            buf[i] = tanh(raw * 1.45) * 0.78
         }
-        enqueueOneShot(samples: buf, rate: 1.0, gain: 0.58)
+        enqueueOneShot(samples: buf, rate: 1.0, gain: 0.64)
     }
 
     func playEvBootChime() {
@@ -1003,6 +1011,10 @@ final class NativeRoarEngine {
             rtCombThroatEq.setPeaking(freq: rtCombSpec.throatFreq, q: 1.4, gainDb: rtCombSpec.throatGain, sr: srFloat)
             rtCombMidScoop.setPeaking(freq: 860, q: 0.85, gainDb: rtCombSpec.dieselKnock > 0.1 ? 1.5 : -2.8, sr: srFloat)
             rtCombHp.setHighPass(freq: rtCombSpec.dieselKnock > 0.1 ? 38 : 68, q: 0.7, sr: srFloat)
+            let metalHz: Float = cyl >= 10 ? 1950 : (cyl == 8 && rtCombSpec.roughness < 0.3 ? 1720 : (cyl == 8 ? 1080 : (cyl == 6 && rtCombSpec.width < 0.98 ? 1650 : 1380)))
+            let airHz: Float = cyl >= 10 ? 840 : (cyl == 8 ? 460 : 600)
+            rtCombMetalBp.reset(); rtCombMetalBp.setBandPass(freq: metalHz, q: 1.35, sr: srFloat)
+            rtCombAirBp.reset(); rtCombAirBp.setBandPass(freq: airHz, q: 0.85, sr: srFloat)
             rtDieselM0.setBandPass(freq: 118, q: 2.6, sr: srFloat)
             rtDieselM1.setBandPass(freq: 245, q: 3.2, sr: srFloat)
             rtDieselM2.setBandPass(freq: 540, q: 4.4, sr: srFloat)
@@ -1434,51 +1446,100 @@ final class NativeRoarEngine {
             return dTone * rtCombSmoothLevel * 0.95
         }
 
+        // 双时间尺度 Ornstein-Uhlenbeck 非周期自然随机游走（消除怠速固定节奏！）
+        rtOuCounter += 1
+        if rtOuCounter >= 32 {
+            rtOuCounter = 0
+            let stepDt = dt * 32.0
+            let sqrtDt = sqrt(stepDt)
+            let n1 = (nextRandFloat() + nextRandFloat() + nextRandFloat() - 1.5) * 1.15
+            let n2 = (nextRandFloat() + nextRandFloat() + nextRandFloat() - 1.5) * 1.15
+            let n3 = (nextRandFloat() + nextRandFloat() + nextRandFloat() - 1.5) * 1.15
+            let wanderDepth: Float = rtCombSpec.roughness >= 0.36 ? 28.0 : 20.0
+            rtOuRpm = max(-42.0, min(42.0, rtOuRpm + (-rtOuRpm / 0.26) * stepDt + n1 * sqrtDt * wanderDepth))
+            rtOuSlow = max(-28.0, min(28.0, rtOuSlow + (-rtOuSlow / 1.5) * stepDt + n2 * sqrtDt * (wanderDepth * 0.65)))
+            rtOuAmp = max(-0.28, min(0.28, rtOuAmp + (-rtOuAmp / 0.36) * stepDt + n3 * sqrtDt * 0.24))
+        }
+        let coldBark = max(0.0, min(1.0, p.combColdBark))
+        let idleOuBlend = max(0.0, min(1.0, 1.0 - (p.combRpm - 1050.0) / 550.0)) * (1.0 - coldBark * 0.65)
+        let effCombRpm = max(120.0, p.combRpm + (rtOuRpm + rtOuSlow) * idleOuBlend)
+        let effDTheta = (effCombRpm / 60.0) * 360.0 * dt
+        let prevThetaComb = rtTheta
+        var nextThetaComb = prevThetaComb + effDTheta
+        let wrappedComb = nextThetaComb >= 720.0
+        if wrappedComb { nextThetaComb -= 720.0 }
+
         for c in 0..<cyl {
             let fireAngle = rtAngles[c]
-            let crossed = wrapped
-                ? (fireAngle >= prevTheta || fireAngle < nextTheta)
-                : (fireAngle >= prevTheta && fireAngle < nextTheta)
+            let crossed = wrappedComb
+                ? (fireAngle >= prevThetaComb || fireAngle < nextThetaComb)
+                : (fireAngle >= prevThetaComb && fireAngle < nextThetaComb)
             if crossed {
-                let jitter = 1.0 + (nextRandFloat() - 0.5) * rtCombSpec.roughness * 0.28
+                let isIdleZone = p.combRpm < 1450 && p.combLoad < 0.32 && !p.combOverrun
+                let idleRoughBoost: Float = isIdleZone ? (rtCombSpec.roughness >= 0.34 ? 1.1 : 0.72) : 0.28
+                var jitter = 1.0 + (nextRandFloat() - 0.5) * rtCombSpec.roughness * idleRoughBoost + rtOuAmp * 0.52 * idleOuBlend
+                if isIdleZone && rtCombSpec.roughness >= 0.38 && nextRandFloat() < 0.22 {
+                    jitter *= 1.28
+                }
+                let tauJitter: Float = isIdleZone ? (0.86 + nextRandFloat() * 0.28) : 1.0
                 let gBase = rtCombSpec.gains.isEmpty ? 1.0 : rtCombSpec.gains[c % rtCombSpec.gains.count]
                 let cylGain = gBase * jitter
                 let slot = rtPulseSlot
                 rtPulseSlot = (slot + 1) % 16
                 let bank = rtBanks[c]
 
-                if isDiesel {
-                    let amp = cylGain * (p.combOverrun ? 0.82 : (0.72 + 0.62 * p.combLoad))
-                    let tau = baseTau * (p.combOverrun ? 0.85 : (1.08 - 0.18 * p.combLoad))
-                    let knock = rtCombSpec.dieselKnock * (p.combOverrun ? 0.55 : (0.8 + 0.45 * p.combLoad))
-                    rtPulses[slot] = PulseVoice(active: true, bank: bank, age: 0, tau: tau, amp: amp, noise: rtCombSpec.noise * (0.6 + 0.5 * p.combLoad), knock: knock)
-                } else if p.combOverrun {
-                    // 饱满且干净的反拖颗粒：2.2:1 强弱错落打破连续纯音（零飞机闷声），同时比旧版抬高约 +4.5 dB！
-                    let r = nextRandFloat()
-                    let isAccent = (c % 2 == 0 && r > 0.28) || r > 0.68
-                    let pw: Float = isAccent ? (0.94 + r * 0.30) : (0.42 + r * 0.22)
-                    rtPulses[slot] = PulseVoice(active: true, bank: bank, age: 0, tau: baseTau * (isAccent ? 0.92 : 0.66), amp: cylGain * pw, noise: isAccent ? 0.12 : 0.04, knock: 0)
-                    if p.combPopsEnabled && nextRandFloat() < 0.065 * rtCombSpec.crackle {
-                        let bSlot = (slot + 1) % 16
-                        rtPulseSlot = bSlot
-                        rtPulses[bSlot] = PulseVoice(active: true, bank: bank, age: 0, tau: baseTau * 0.52, amp: 1.55 + nextRandFloat() * 1.0, noise: 0.95, knock: 0)
-                    }
+                if p.combOverrun {
+                    let pat: Float = (c & 1) == 0 ? (cyl >= 10 ? 1.08 : 1.12) : (cyl >= 10 ? 0.80 : 0.70)
+                    let pw: Float = pat * 0.68
+                    let tauMul: Float = pat > 0.9 ? 0.74 : 0.92
+                    rtPulses[slot] = PulseVoice(active: true, bank: bank, age: 0, tau: baseTau * tauMul, amp: cylGain * pw, noise: 0, knock: 0, crisp: 0, kind: 1)
                 } else {
-                    let amp = cylGain * (0.58 + 0.78 * p.combLoad)
-                    let tau = baseTau * (1.14 - 0.2 * p.combLoad)
-                    let noiseAmt = rtCombSpec.noise * (0.55 + 0.65 * p.combLoad)
-                    rtPulses[slot] = PulseVoice(active: true, bank: bank, age: 0, tau: tau, amp: amp, noise: noiseAmt, knock: 0)
+                    let amp = cylGain * (0.64 + 0.76 * p.combLoad)
+                    let tauScale: Float = ((isIdleZone && cyl >= 8 && rtCombSpec.roughness < 0.3) ? 0.84 : (1.12 - 0.22 * p.combLoad)) * tauJitter
+                    let tau = baseTau * tauScale
+                    let noiseAmt = rtCombSpec.noise * (0.35 + 0.55 * p.combLoad)
+                    let crispScale: Float = cyl >= 10 ? 1.15 : (cyl == 6 && rtCombSpec.width < 0.98 ? 1.08 : 0.95)
+                    let crispAmt: Float = coldBark > 0.05 ? crispScale * coldBark * 0.75 : 0
+                    rtPulses[slot] = PulseVoice(active: true, bank: bank, age: 0, tau: tau, amp: amp, noise: noiseAmt, knock: 0, crisp: crispAmt, kind: 0)
                 }
                 if rtCombSpec.mech > 0 {
-                    rtMechEnv = min(1.0, rtMechEnv + 0.28 * rtCombSpec.mech)
+                    rtMechEnv = min(1.0, rtMechEnv + (isIdleZone ? 0.46 : 0.28) * rtCombSpec.mech)
                 }
             }
         }
-        rtTheta = nextTheta
+
+        if p.combOverrun && p.combRpm > 2050.0 {
+            rtNextGurgle -= dt
+            if rtNextGurgle <= 0 {
+                let rpmF = min(1.0, (p.combRpm - 2050.0) / 5000.0)
+                let cluster = nextRandFloat() < 0.45
+                rtNextGurgle = cluster
+                    ? (0.055 + nextRandFloat() * 0.055)
+                    : ((0.14 + nextRandFloat() * 0.20) * (1.15 - 0.40 * rpmF))
+                let gScale: Float = (p.combPopsEnabled ? 0.92 : 0.48) * max(0.45, rtCombSpec.crackle)
+                let gSlot = rtPulseSlot
+                rtPulseSlot = (gSlot + 1) % 16
+                rtPulses[gSlot] = PulseVoice(
+                    active: true,
+                    bank: nextRandFloat() < 0.5 ? 0 : 1,
+                    age: 0,
+                    tau: 0.0028 + nextRandFloat() * 0.0024,
+                    amp: (0.62 + nextRandFloat() * 0.65) * gScale * (0.45 + 0.55 * rpmF),
+                    noise: 0,
+                    knock: 0,
+                    crisp: 0,
+                    kind: 2
+                )
+            }
+        } else {
+            rtNextGurgle = 0.07
+        }
+        rtTheta = nextThetaComb
 
         var bankL: Float = 0
         var bankR: Float = 0
-        var knockSum: Float = 0
+        var crispSum: Float = 0
+        let wNoise = nextRandFloat() * 2.0 - 1.0
         for i in 0..<16 {
             if !rtPulses[i].active { continue }
             let age = rtPulses[i].age
@@ -1487,62 +1548,68 @@ final class NativeRoarEngine {
                 rtPulses[i].active = false
                 continue
             }
-            let e1 = x * exp(1.0 - x)
-            let x3 = x * 0.36
-            let e2 = 0.42 * x3 * exp(1.0 - x3)
-            let w = nextRandFloat() * 2.0 - 1.0
-            let nTerm = 0.34 * w * exp(-x * 0.65) * rtPulses[i].noise
-            let val = rtPulses[i].amp * (e1 - e2 + nTerm)
+            let kind = rtPulses[i].kind
+            var val: Float = 0
+            if kind == 1 {
+                let e1 = x * exp(1.0 - x)
+                let x2 = x * 0.48
+                let rawP = e1 - 0.55 * x2 * exp(1.0 - x2)
+                val = rtPulses[i].amp * (rawP + 0.22 * rawP * abs(rawP))
+            } else if kind == 2 {
+                let e1 = x * exp(1.0 - x)
+                let x3 = x * 0.35
+                val = rtPulses[i].amp * (e1 - 0.35 * x3 * exp(1.0 - x3))
+            } else {
+                let e1 = x * exp(1.0 - x)
+                let x3 = x * 0.36
+                let e2 = 0.43 * x3 * exp(1.0 - x3)
+                let nTerm: Float = rtPulses[i].noise > 0.001 ? (0.24 * wNoise * exp(-x * 0.75) * rtPulses[i].noise) : 0
+                val = rtPulses[i].amp * (e1 - e2 + nTerm)
+            }
             if rtPulses[i].bank != 0 { bankR += val } else { bankL += val }
 
-            let kAmt = rtPulses[i].knock
-            if kAmt > 0 && age < 0.012 {
-                let kEnv = exp(-age / 0.0022) * (1.0 - exp(-age / 0.00025))
-                let ring = sin(age * 2.0 * Float.pi * 1180.0) * 0.52 + sin(age * 2.0 * Float.pi * 2420.0) * 0.28 + w * 0.45
-                knockSum += ring * kEnv * kAmt * 0.95
+            if age < 0.005 && rtPulses[i].crisp > 0.01 {
+                crispSum += rtPulses[i].crisp * exp(-age / 0.0013) * (1.0 - exp(-age / 0.00025))
             }
             rtPulses[i].age = age + dt
         }
 
         var s: Float = bankL + bankR
-        if knockSum != 0 {
-            rtKnockLp += 0.36 * (knockSum - rtKnockLp)
-            rtKnockHp += 0.06 * (rtKnockLp - rtKnockHp)
-            s += (rtKnockLp - rtKnockHp) * 0.88
-        }
 
-        if rtMechEnv > 0.0001 {
-            s += (nextRandFloat() * 2.0 - 1.0) * rtMechEnv * (isDiesel ? 0.24 : 0.12)
+        if !p.combOverrun && rtMechEnv > 0.0001 {
+            s += wNoise * rtMechEnv * 0.08
             rtMechEnv *= 0.996
+        } else if p.combOverrun {
+            rtMechEnv *= 0.99
         }
 
-        // 左右双气缸排分离汇入非对称排气管（带 0.42 X-Pipe 耦合）；收油大幅压低反馈至 0.32 彻底零飞机音！
-        let fbScale: Float = p.combOverrun ? 0.32 : 1.0
-        let inPipe1: Float = cyl >= 4 ? (bankL + bankR * 0.42) : s
-        let inPipe2: Float = cyl >= 4 ? (bankR + bankL * 0.42) : s
+        let fbScale: Float = p.combOverrun ? 0.62 : 1.0
+        let inPipe1: Float = cyl >= 4 ? (bankL + bankR * 0.38) : s
+        let inPipe2: Float = cyl >= 4 ? (bankR + bankL * 0.38) : s
         let d1 = rtPipe1Buf[rtPipe1Idx]
-        rtPipe1Lp = d1 * 0.52 + rtPipe1Lp * 0.48
+        rtPipe1Lp = d1 * 0.48 + rtPipe1Lp * 0.52
         rtPipe1Buf[rtPipe1Idx] = inPipe1 + rtPipe1Lp * rtCombSpec.pipeFb1 * fbScale
         rtPipe1Idx = (rtPipe1Idx + 1) % rtPipe1Len
 
         let d2 = rtPipe2Buf[rtPipe2Idx]
-        rtPipe2Lp = d2 * 0.52 + rtPipe2Lp * 0.48
+        rtPipe2Lp = d2 * 0.48 + rtPipe2Lp * 0.52
         rtPipe2Buf[rtPipe2Idx] = inPipe2 + rtPipe2Lp * rtCombSpec.pipeFb2 * fbScale
         rtPipe2Idx = (rtPipe2Idx + 1) % rtPipe2Len
 
         let combSum = (rtPipe1Lp + rtPipe2Lp) * (cyl >= 4 ? 0.65 : 0.5)
-        let effDirect: Float = p.combOverrun ? min(0.86, rtCombSpec.direct + 0.32) : rtCombSpec.direct
-        let mixed = effDirect * s + combSum * (1.20 - effDirect * 0.40)
-        let curAlpha = p.combOverrun ? min(0.54, warmAlpha + 0.15) : warmAlpha
+        let effDirect: Float = p.combOverrun ? min(0.66, rtCombSpec.direct + 0.14) : rtCombSpec.direct
+        let metalSig: Float = crispSum > 0.0001 ? rtCombMetalBp.process(crispSum) * 0.26 : 0
+        let mixed = effDirect * s + combSum * (1.22 - effDirect * 0.40) + metalSig
+        let curAlpha = p.combOverrun ? min(0.60, max(0.42, warmAlpha)) : min(0.68, warmAlpha + coldBark * 0.22)
         rtWarmLp += curAlpha * (mixed - rtWarmLp)
-        let shaped = tanh(rtWarmLp * (isDiesel ? 1.42 : 1.18)) * 0.72
+        let shaped = tanh((rtWarmLp + 0.08 * rtWarmLp * rtWarmLp) * (p.combOverrun ? 1.26 : 1.18)) * 0.72
 
         // DC Blocker
         let dcY = shaped - rtDcX1 + 0.995 * rtDcY1
         rtDcX1 = shaped
         rtDcY1 = dcY
 
-        // 回归 v1.4.1 最纯净紧致的 1×/2× 谐波基底；收油时彻底归零平滑正弦 (0.0)，杜绝任何飞机降落下滑纯音！
+        // 低转怠速区压低恒定正弦振荡器（彻底消灭电子蜂鸣底噪！），踩油门拉高转后自然平滑渐入
         let firingHz = Double(max(12.0, (p.combRpm / 120.0) * Float(cyl)))
         let twoPiOverSr = (2.0 * Double.pi) / srDouble
         rtHarmPhaseA += firingHz * twoPiOverSr
@@ -1551,7 +1618,9 @@ final class NativeRoarEngine {
         if rtHarmPhaseB > 2.0 * Double.pi { rtHarmPhaseB -= 2.0 * Double.pi }
 
         let highRoll = max(0.35, min(1.0, 1.38 - rtCombSpec.rolloff * 0.58))
-        let harmMix: Float = p.combOverrun ? 0.0 : 0.22
+        let lowRpmHarmDamp = max(0.02, min(1.0, (p.combRpm - 1100.0) / 1400.0))
+        let cruiseHarmDamp = max(0.04, 1.0 - p.combCruiseCalm * 0.96)
+        let harmMix: Float = p.combOverrun ? 0.0 : (0.20 * lowRpmHarmDamp * cruiseHarmDamp)
         let h10 = Float(sin(rtHarmPhaseA)) * 0.56 + Float(sin(rtHarmPhaseB)) * 0.25
         let h20 = Float(sin(rtHarmPhaseA * 2.0)) * (0.28 * highRoll)
         let harmSig = (h10 + h20) * harmMix

@@ -1,6 +1,140 @@
 import type { AudioSettings, CarPreset, DriveMode, DriveState, SoundClass } from '../types/engine';
 import { SampleEngine } from './SampleEngine';
 
+/** 极简标准 2 阶 Biquad 滤波器，用于离线兜底合成起动马达 */
+interface OfflineBiquad {
+  b0: number;
+  b1: number;
+  b2: number;
+  a1: number;
+  a2: number;
+  z1: number;
+  z2: number;
+}
+
+interface StarterPackMeta {
+  catchSec: number;
+  peakRpm: number;
+  flareSec: number;
+}
+
+const STARTER_PACK_META: Record<string, StarterPackMeta> = {
+  bmw_i6: { catchSec: 0.72, peakRpm: 2100, flareSec: 3.3 },
+  v8_german: { catchSec: 0.62, peakRpm: 2280, flareSec: 3.6 },
+  v8_muscle: { catchSec: 0.88, peakRpm: 2200, flareSec: 3.7 },
+  v12_exotic: { catchSec: 0.82, peakRpm: 3000, flareSec: 3.8 },
+  v8_flatplane: { catchSec: 0.65, peakRpm: 2800, flareSec: 3.7 },
+  boxer_f6: { catchSec: 0.68, peakRpm: 2500, flareSec: 3.5 },
+  i4_i5_perf: { catchSec: 0.56, peakRpm: 2050, flareSec: 3.0 }
+};
+
+function resolveStarterPackId(preset: CarPreset): string | null {
+  if (preset.kind !== 'combustion' || preset.id === 'tractor-195' || preset.id === 'bmw-i3-iconic') {
+    return null;
+  }
+  if (preset.id === 'dodge-hellcat') return 'v8_muscle';
+  if (
+    preset.id === 'amg-gt' ||
+    preset.id === 'bmw-m5' ||
+    preset.id === 'bmw-m3-e92' ||
+    preset.id === 'bmw-x5m' ||
+    preset.id === 'porsche-panamera-gts'
+  ) {
+    return 'v8_german';
+  }
+  if (preset.cylinders >= 10) return 'v12_exotic';
+  if (preset.id === 'ferrari-458' || preset.id === 'mclaren-765lt' || preset.id === 'lambo-temerario') {
+    return 'v8_flatplane';
+  }
+  if (preset.id === 'porsche-gt3rs' || preset.id === 'porsche-turbos') return 'boxer_f6';
+  if (
+    preset.cylinders === 4 ||
+    preset.cylinders === 5 ||
+    preset.id === 'nissan-gtr' ||
+    preset.id === 'audi-s4-v6'
+  ) {
+    return 'i4_i5_perf';
+  }
+  return 'bmw_i6';
+}
+
+function decodePcm16WavFast(ctx: AudioContext, arr: ArrayBuffer): AudioBuffer | null {
+  if (arr.byteLength < 44) return null;
+  const view = new DataView(arr);
+  const tag = (off: number) =>
+    String.fromCharCode(view.getUint8(off), view.getUint8(off + 1), view.getUint8(off + 2), view.getUint8(off + 3));
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
+
+  let off = 12;
+  let audioFormat = 0;
+  let numChannels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let dataOffset = -1;
+  let dataLength = 0;
+  while (off + 8 <= arr.byteLength) {
+    const id = tag(off);
+    const size = view.getUint32(off + 4, true);
+    if (id === 'fmt ' && off + 8 + 16 <= arr.byteLength) {
+      audioFormat = view.getUint16(off + 8, true);
+      numChannels = view.getUint16(off + 10, true);
+      sampleRate = view.getUint32(off + 12, true);
+      bitsPerSample = view.getUint16(off + 22, true);
+    } else if (id === 'data') {
+      dataOffset = off + 8;
+      dataLength = Math.min(size, arr.byteLength - dataOffset);
+      break;
+    }
+    off += 8 + size + (size & 1);
+  }
+  if (audioFormat !== 1 || bitsPerSample !== 16 || numChannels < 1 || numChannels > 2 || sampleRate < 8000 || dataOffset < 0) {
+    return null;
+  }
+  const frameCount = Math.floor(dataLength / (numChannels * 2));
+  if (frameCount <= 0) return null;
+  const audioBuf = ctx.createBuffer(numChannels, frameCount, sampleRate);
+  const chs: Float32Array[] = [];
+  for (let ch = 0; ch < numChannels; ch++) chs.push(audioBuf.getChannelData(ch));
+  let p = dataOffset;
+  for (let i = 0; i < frameCount; i++) {
+    for (let ch = 0; ch < numChannels; ch++) {
+      chs[ch][i] = view.getInt16(p, true) / 32768;
+      p += 2;
+    }
+  }
+  return audioBuf;
+}
+
+function makeOfflineBP(sr: number, freq: number, q: number): OfflineBiquad {
+  const w0 = (2 * Math.PI * Math.min(freq, sr * 0.42)) / sr;
+  const alpha = Math.sin(w0) / (2 * q);
+  const a0 = 1 + alpha;
+  return { b0: alpha / a0, b1: 0, b2: -alpha / a0, a1: (-2 * Math.cos(w0)) / a0, a2: (1 - alpha) / a0, z1: 0, z2: 0 };
+}
+
+function makeOfflineLP(sr: number, freq: number, q = 0.707): OfflineBiquad {
+  const w0 = (2 * Math.PI * Math.min(freq, sr * 0.42)) / sr;
+  const cosw = Math.cos(w0);
+  const alpha = Math.sin(w0) / (2 * q);
+  const a0 = 1 + alpha;
+  return { b0: ((1 - cosw) * 0.5) / a0, b1: (1 - cosw) / a0, b2: ((1 - cosw) * 0.5) / a0, a1: (-2 * cosw) / a0, a2: (1 - alpha) / a0, z1: 0, z2: 0 };
+}
+
+function makeOfflineHP(sr: number, freq: number, q = 0.707): OfflineBiquad {
+  const w0 = (2 * Math.PI * Math.min(freq, sr * 0.42)) / sr;
+  const cosw = Math.cos(w0);
+  const alpha = Math.sin(w0) / (2 * q);
+  const a0 = 1 + alpha;
+  return { b0: ((1 + cosw) * 0.5) / a0, b1: -(1 + cosw) / a0, b2: ((1 + cosw) * 0.5) / a0, a1: (-2 * cosw) / a0, a2: (1 - alpha) / a0, z1: 0, z2: 0 };
+}
+
+function stepOfflineBq(f: OfflineBiquad, x: number): number {
+  const y = f.b0 * x + f.z1;
+  f.z1 = f.b1 * x - f.a1 * y + f.z2;
+  f.z2 = f.b2 * x - f.a2 * y;
+  return y;
+}
+
 interface SoundClassCurve {
   baseVol: number;
   rpmWeight: number;
@@ -484,6 +618,9 @@ export class EngineAudio {
   private realPopBuffers: AudioBuffer[] = []; // 真车宝马 M4 GTS Fi 排气实录放炮采样池
   private realPopsLoaded = false;
   private tractorStarterBuffer: AudioBuffer | null = null; // 真单缸柴油拖拉机打火启动实录 WAV
+  private starterBuffers = new Map<string, AudioBuffer>(); // 7 大车系极净棚录真车点火启动音（422KB 全覆盖）
+  private starterLoading = new Map<string, Promise<AudioBuffer | null>>();
+  private starterPeakRpm = 2200;
   private preset: CarPreset;
   private settings: AudioSettings;
 
@@ -739,13 +876,17 @@ export class EngineAudio {
     this.idleStillTimer = 0;
     this.applyPresetNodes();
 
-    // 若当前车型使用真机实录采样包（如 195 拖拉机 / BMW i3），等待采样包与真机打火音加载就绪后再点火，确保首毫秒就是真机原声！
+    // 若当前车型使用真机实录采样包或极净真车点火启动音，等待加载就绪后再点火（单文件仅 ~55KB，<20ms 秒载！）
     const preloadTasks: Promise<unknown>[] = [];
     if (this.preset.samplePackId && this.sampleEngine) {
       preloadTasks.push(this.sampleEngine.loadPack(this.preset.samplePackId));
     }
     if (this.preset.id === 'tractor-195' && this.ctx && !this.tractorStarterBuffer) {
       preloadTasks.push(this.loadTractorStarterSample(this.ctx));
+    }
+    const starterPackId = resolveStarterPackId(this.preset);
+    if (starterPackId && this.ctx && !this.starterBuffers.has(starterPackId)) {
+      preloadTasks.push(this.loadStarterPackSample(this.ctx, starterPackId));
     }
     if (preloadTasks.length > 0) {
       await Promise.race([
@@ -834,7 +975,7 @@ export class EngineAudio {
 
     if (ctx.audioWorklet) {
       try {
-        const workletUrl = isNativeIosApp() ? '/worklets/engine-processor.js' : '/worklets/engine-processor.js?v=8';
+        const workletUrl = isNativeIosApp() ? '/worklets/engine-processor.js' : '/worklets/engine-processor.js?v=14';
         await ctx.audioWorklet.addModule(workletUrl);
         this.workletNode = new AudioWorkletNode(ctx, 'engine-processor', {
           numberOfInputs: 0,
@@ -1357,6 +1498,37 @@ export class EngineAudio {
         this.sampleStatusMsg = null;
       }
     }
+
+    // 切车时静默预载该车系专属极净点火启动音 (~55KB)
+    const stId = resolveStarterPackId(p);
+    if (stId && this.ctx && !this.starterBuffers.has(stId)) {
+      void this.loadStarterPackSample(this.ctx, stId);
+    }
+  }
+
+  private async loadStarterPackSample(ctx: AudioContext, packId: string): Promise<AudioBuffer | null> {
+    const cached = this.starterBuffers.get(packId);
+    if (cached) return cached;
+    const inflight = this.starterLoading.get(packId);
+    if (inflight) return inflight;
+
+    const task = (async () => {
+      try {
+        const res = await fetch(`/samples/starters/${packId}.wav`);
+        if (!res.ok && res.status !== 0) return null;
+        const arr = await res.arrayBuffer();
+        const buf = decodePcm16WavFast(ctx, arr) ?? (await ctx.decodeAudioData(arr.slice(0)));
+        this.starterBuffers.set(packId, buf);
+        return buf;
+      } catch {
+        return null;
+      } finally {
+        this.starterLoading.delete(packId);
+      }
+    })();
+
+    this.starterLoading.set(packId, task);
+    return task;
   }
 
   /** BMW IconicSounds 专属开机科幻渐强和弦（模拟按宝马蓝色启动键的声音） */
@@ -1386,33 +1558,87 @@ export class EngineAudio {
     });
   }
 
-  /** 按每款车系定制的真实起动马达 + 冷启动点火轰鸣（含 195 拖拉机慢压 3 圈手摇点火！） */
+  /** 按 7 大发动机布局定制极净清脆机械起动马达 + 两段式冷启动咆哮（彻底告别电子哇哇音与吵杂街头录音！） */
   public playStarter(): void {
     const p = this.preset;
     const isTractor = p.id === 'tractor-195';
 
-    // 分车系精细标定起动马达齿轮阶次、压缩阻力、碳刷频段与冷启动咆哮余韵时长（彻底告别马达响、着火虚！）
+    const isMuscleV8 = p.id === 'dodge-hellcat';
+    const isCrossV8 =
+      p.cylinders === 8 &&
+      (p.id === 'amg-gt' || p.id === 'bmw-m5' || p.id === 'bmw-x5m' || p.id === 'bmw-m3-e92' || p.id === 'porsche-panamera-gts');
+    const isExoticV10V12 = p.cylinders >= 10;
+    const isFlatPlaneV8 =
+      p.cylinders === 8 && (p.id === 'ferrari-458' || p.id === 'mclaren-765lt' || p.id === 'lambo-temerario');
+    const isPorscheF6 = p.id === 'porsche-gt3rs' || p.id === 'porsche-turbos';
+    const isFourFiveCyl = p.cylinders === 4 || p.cylinders === 5;
+
+    const starterPackId = resolveStarterPackId(p);
+    const starterMeta = starterPackId ? STARTER_PACK_META[starterPackId] : null;
+
+    if (starterPackId && starterMeta) {
+      this.starterCrankTimer = starterMeta.catchSec;
+      this.starterDuration = starterMeta.flareSec;
+      this.starterFlareTimer = starterMeta.flareSec;
+      this.starterPeakRpm = starterMeta.peakRpm;
+
+      if (this.usingNativeIos) {
+        this.postNative({
+          cmd: 'starter',
+          cylinders: p.cylinders,
+          isTractor: false,
+          starterPackId,
+          gearHz: 410,
+          crankHz: 7.2,
+          crankSec: starterMeta.catchSec
+        });
+        return;
+      }
+
+      const stBuf = this.starterBuffers.get(starterPackId);
+      if (stBuf && this.ctx && this.limiterComp) {
+        // 直连 limiterComp（绕过 3.8kHz 低通），完整保留棚录真车点火马达的清脆机械高频齿感！
+        const src = this.ctx.createBufferSource();
+        src.buffer = stBuf;
+        const g = this.ctx.createGain();
+        g.gain.value = 0.84;
+        src.connect(g);
+        g.connect(this.limiterComp);
+        src.start();
+        return;
+      }
+    }
+
+    // 兜底机械启动规格（含 195 拖拉机真机打火采样）
     const starterSpec = isTractor
-      ? { crankSec: 0.95, tailSec: 0.25, motorRpm: 145, gearOrder: 24, brushHi: 1850, brushLo: 220, releaseHz: 260, cutoff: 1150, flareSec: 1.5 }
-      : p.soundClass === 'muscle-sc'
-        ? { crankSec: 0.46, tailSec: 0.20, motorRpm: 195, gearOrder: 39, brushHi: 2800, brushLo: 280, releaseHz: 340, cutoff: 1050, flareSec: 2.3 }
-        : p.soundClass === 'na-highrev'
-          ? { crankSec: 0.38, tailSec: 0.18, motorRpm: 245, gearOrder: 50, brushHi: 4200, brushLo: 460, releaseHz: 580, cutoff: 1450, flareSec: 2.5 }
-          : p.soundClass === 'turbo-perf'
-            ? { crankSec: 0.42, tailSec: 0.19, motorRpm: 220, gearOrder: 45, brushHi: 3500, brushLo: 360, releaseHz: 460, cutoff: 1250, flareSec: 2.15 }
-            : { crankSec: 0.41, tailSec: 0.18, motorRpm: 215, gearOrder: 43, brushHi: 3200, brushLo: 340, releaseHz: 420, cutoff: 1150, flareSec: 1.85 };
+      ? { crankSec: 0.95, tailSec: 0.16, gearHz: 210, crankHz: 3.6, peakRpm: 1450, flareSec: 1.5 }
+      : isMuscleV8
+        ? { crankSec: 0.58, tailSec: 0.12, gearHz: 275, crankHz: 5.2, peakRpm: 2150, flareSec: 2.3 }
+        : isCrossV8
+          ? { crankSec: 0.54, tailSec: 0.12, gearHz: 330, crankHz: 6.0, peakRpm: 2220, flareSec: 2.25 }
+          : isExoticV10V12
+            ? { crankSec: 0.40, tailSec: 0.11, gearHz: 560, crankHz: 9.2, peakRpm: 2950, flareSec: 2.4 }
+            : isFlatPlaneV8
+              ? { crankSec: 0.42, tailSec: 0.11, gearHz: 510, crankHz: 8.5, peakRpm: 2750, flareSec: 2.35 }
+              : isPorscheF6
+                ? { crankSec: 0.44, tailSec: 0.12, gearHz: 470, crankHz: 7.8, peakRpm: 2450, flareSec: 2.2 }
+                : isFourFiveCyl
+                  ? { crankSec: 0.46, tailSec: 0.12, gearHz: 435, crankHz: 7.0, peakRpm: 2000, flareSec: 1.9 }
+                  : { crankSec: 0.48, tailSec: 0.12, gearHz: 410, crankHz: 7.2, peakRpm: 2080, flareSec: 2.15 };
 
     this.starterCrankTimer = starterSpec.crankSec;
     this.starterDuration = starterSpec.flareSec;
     this.starterFlareTimer = starterSpec.flareSec;
+    this.starterPeakRpm = starterSpec.peakRpm;
 
     if (this.usingNativeIos) {
       this.postNative({
         cmd: 'starter',
         cylinders: p.cylinders,
         isTractor,
-        gearOrder: starterSpec.gearOrder,
-        motorRpm: starterSpec.motorRpm
+        gearHz: starterSpec.gearHz,
+        crankHz: starterSpec.crankHz,
+        crankSec: starterSpec.crankSec
       });
       return;
     }
@@ -1432,29 +1658,27 @@ export class EngineAudio {
       src.start();
       return;
     }
+
     const sr = this.ctx.sampleRate;
     const totalDur = starterSpec.crankSec + starterSpec.tailSec;
     const len = Math.floor(sr * totalDur);
     const buf = this.ctx.createBuffer(1, len, sr);
     const data = buf.getChannelData(0);
-    const cyl = Math.max(1, p.cylinders);
 
-    const aCut = 1 - Math.exp((-2 * Math.PI * starterSpec.cutoff) / sr);
-    const aBrushHi = 1 - Math.exp((-2 * Math.PI * starterSpec.brushHi) / sr);
-    const aBrushLo = 1 - Math.exp((-2 * Math.PI * starterSpec.brushLo) / sr);
-    const aRpm = 1 - Math.exp(-1 / (sr * 0.016));
-    const aComp = Math.exp(-1 / (sr * 0.024));
+    // 宽 Q 值真实金属外壳与齿圈共振（零哇哇电子鸟叫，清脆干净高级机械味！）
+    const toothBp = makeOfflineBP(sr, starterSpec.gearHz * 2.1, 1.1);
+    const bodyBp = makeOfflineBP(sr, starterSpec.gearHz * 0.92, 1.0);
+    const brushBp = makeOfflineBP(sr, 2850, 0.9);
+    const compLp = makeOfflineLP(sr, 260, 0.85);
+    const clickHp = makeOfflineHP(sr, 900, 0.7);
+    const outHp = makeOfflineHP(sr, 65, 0.7);
 
-    let curRpm = starterSpec.motorRpm * 0.35;
-    let crankAngle = 0;
-    let gearAngle = 0;
-    let lastStroke = -1;
-    let strokeEnv = 0;
-    let strokeVar = 0.85;
-    let bHi = 0;
-    let bLo = 0;
-    let lp1 = 0;
-    let lp2 = 0;
+    let gearPh = 0;
+    let beatPh = 0;
+    let lastBeat = -1;
+    let beatEnv = 0;
+    let beatRand = 1.0;
+    const aBeatDecay = Math.exp(-1 / (sr * 0.036));
     let rng = (p.sound.seed * 2654435761) >>> 0 || 195;
     const nextRand = () => {
       rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
@@ -1466,61 +1690,49 @@ export class EngineAudio {
       const inTail = t >= starterSpec.crankSec;
       const tailT = Math.max(0, t - starterSpec.crankSec);
 
-      // 气缸压缩冲程阻力：拖拉机单缸压缩阻力极大（拉慢到 48% 再冲过上止点），多缸则呈绵密“哒-哒-哒”压缩律动
-      const compWave = Math.pow(0.5 + 0.5 * Math.cos(crankAngle * Math.max(0.5, cyl / 2)), isTractor ? 4 : 3);
-      const rampUp = Math.min(1, t / (isTractor ? 0.14 : 0.075));
-      const targetRpm =
-        starterSpec.motorRpm *
-        (0.32 + 0.68 * rampUp) *
-        (inTail ? 1 + 0.52 * Math.min(1, tailT / 0.07) : 1 - (isTractor ? 0.52 : 0.24) * compWave);
+      const compLobe = 0.5 + 0.5 * Math.cos(beatPh);
+      const compSharp = Math.pow(compLobe, 2.4);
+      const speedMul = inTail
+        ? 1 + 0.35 * Math.min(1, tailT / 0.05)
+        : (0.82 + 0.18 * Math.min(1, t / 0.04)) * (1 - 0.095 * compSharp);
 
-      curRpm += aRpm * (targetRpm - curRpm);
-      crankAngle += ((2 * Math.PI * curRpm) / 60) / sr;
-      gearAngle += ((2 * Math.PI * curRpm * starterSpec.gearOrder) / 60) / sr;
+      beatPh += (2 * Math.PI * starterSpec.crankHz * speedMul) / sr;
+      gearPh += (2 * Math.PI * starterSpec.gearHz * speedMul) / sr;
 
-      const strokeIdx = Math.floor((crankAngle * Math.max(1, cyl)) / (4 * Math.PI));
-      if (!inTail && strokeIdx !== lastStroke) {
-        lastStroke = strokeIdx;
-        strokeEnv = 0.68 + 0.32 * nextRand();
-        strokeVar = 0.76 + 0.24 * nextRand();
+      const bIdx = Math.floor(beatPh / (2 * Math.PI));
+      if (!inTail && bIdx !== lastBeat) {
+        lastBeat = bIdx;
+        beatEnv = 0.84 + 0.16 * nextRand();
+        beatRand = 0.9 + 0.1 * nextRand();
       }
-      strokeEnv *= aComp;
+      beatEnv *= aBeatDecay;
 
       const w = nextRand() * 2 - 1;
-      bHi += aBrushHi * (w - bHi);
-      bLo += aBrushLo * (w - bLo);
-      const brushBand = bHi - bLo;
+      const w2 = nextRand() * 2 - 1;
 
-      // 电磁吸合“咔哒”初音 (前 12ms) + 起动马达齿轮谐波 + 气缸压缩沉闷“吭哧” + 甩出离合器回弹声
-      const solenoid = (0.22 * Math.sin(2 * Math.PI * 185 * t) + 0.14 * brushBand) * Math.exp(-t / 0.009);
-      const gearTone =
-        0.13 * Math.sin(gearAngle) + 0.06 * Math.sin(2 * gearAngle + 0.4) + 0.028 * Math.sin(3 * gearAngle + 1.1);
-      const compThump = bLo * strokeEnv * (isTractor ? 0.62 : 0.28);
-      const releaseTone = inTail
-        ? 0.065 * Math.sin(2 * Math.PI * starterSpec.releaseHz * tailT) * Math.exp(-tailT / 0.025)
-        : 0;
-      const bodyRaw = (gearTone * (0.58 + 0.42 * compWave) + brushBand * (0.11 + 0.09 * compWave) + compThump) * strokeVar;
+      // 1. 电磁吸合小齿轮清脆“咔哒”咬合声 (0~12ms)
+      const sol = stepOfflineBq(clickHp, (w * 0.9 + w2 * 0.5) * Math.exp(-t / 0.0045)) * 0.75;
 
-      lp1 += aCut * (bodyRaw + solenoid + releaseTone - lp1);
-      lp2 += aCut * (lp1 - lp2);
+      // 2. 飞轮大齿圈 & 行星减速齿轮清脆机械咬合（软锯齿丰富齿频 + 噪声调幅，绝无电子哇哇感）
+      const saw = ((gearPh % (2 * Math.PI)) / Math.PI) - 1;
+      const toothExc = (saw * 0.48 + w * 0.52) * (0.32 + 0.68 * beatEnv) * beatRand;
+      const gearSig = stepOfflineBq(toothBp, toothExc) * 0.95 + stepOfflineBq(bodyBp, toothExc) * 0.65;
 
-      // 着火瞬间冷启动爆燃（Cold-Start Catch Bark，在盘车结束瞬间轰然点着！）
-      let catchBark = 0;
-      if (inTail && tailT < 0.14) {
-        const bEnv = (1 - Math.exp(-tailT / 0.004)) * Math.exp(-tailT / 0.045);
-        catchBark = (Math.sin(2 * Math.PI * (isTractor ? 95 : 112) * tailT) * 0.45 + brushBand * 0.55) * bEnv * 0.65;
-      }
+      // 3. 直流马达碳刷 + 高速齿尖清脆摩擦质感
+      const brushSig = stepOfflineBq(brushBp, w2 * (0.28 + 0.72 * beatEnv) * beatRand) * 0.42;
 
-      const brushHigh = (0.32 * brushBand + 0.055 * Math.sin(4 * gearAngle)) * (0.2 + 0.8 * compWave) * strokeVar * Math.min(1, t / 0.025);
-      const env = Math.min(1, t / 0.004) * (inTail ? Math.exp(-tailT / 0.075) : 1) * Math.min(1, (totalDur - t) / 0.02);
-      data[i] = Math.tanh((1.75 * lp2 + brushHigh) * env + catchBark) * 0.88;
+      // 4. 气缸压缩稳健闷拍
+      const compSig = stepOfflineBq(compLp, (w * 0.75 + Math.sin(beatPh) * 0.45) * beatEnv) * 0.95;
+
+      const env = Math.min(1, t / 0.004) * (inTail ? Math.exp(-tailT / 0.038) : 1);
+      const raw = stepOfflineBq(outHp, (gearSig + brushSig + compSig) * env + sol);
+      data[i] = Math.tanh(raw * 1.45) * 0.78;
     }
 
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const g = this.ctx.createGain();
-    // 起动马达克制在真实比例 0.62，把主角气势留给紧随其后的冷启动引擎轰鸣！
-    g.gain.value = 0.62;
+    g.gain.value = 0.68;
     src.connect(g);
     g.connect(this.popBus);
     src.start();
@@ -1748,14 +1960,14 @@ export class EngineAudio {
       overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic'
         ? 1.0
         : isColdStartFlare
-          ? Math.max(0.56 + 0.62 * valveCurve, 0.72 + 0.46 * Math.pow(coldStartFade, 0.6))
-          : 0.56 + 0.62 * valveCurve;
+          ? Math.max(0.82 + 0.36 * valveCurve, 0.88 + 0.32 * Math.pow(coldStartFade, 0.6))
+          : 0.82 + 0.36 * valveCurve;
     const activeValveCut =
       overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic'
         ? 1.0
         : isColdStartFlare
-          ? Math.max(0.74 + 0.38 * valveCurve, 0.88 + 0.34 * Math.pow(coldStartFade, 0.6))
-          : 0.74 + 0.38 * valveCurve;
+          ? Math.max(0.84 + 0.28 * valveCurve, 0.94 + 0.28 * Math.pow(coldStartFade, 0.6))
+          : 0.84 + 0.28 * valveCurve;
 
     // 四个驾驶模式的真实听感标定（真·主动排气彻底关阀：定速稳住音量直降 -20dB 接近怠速极轻背景声，踩油 0.05s 秒开阀爆发）
     const modeSpec =
@@ -1769,7 +1981,7 @@ export class EngineAudio {
 
     // 真实座舱静止怠速状态：
     // - 纯电车型 (bmw-i3-iconic / ev-jet)：严格遵循真电车物理铁律——只要车速 < 2.5 km/h（车轮未真正转动），强制 100% 绝对静音！
-    // - 燃油车型：冷启动咆哮期间阀门全开（idleCalm=0），回落后用 0.85s 优雅柔收到厚实真车怠速，绝不突然断崖变小！
+    // 燃油车型：冷启动咆哮期间阀门全开（idleCalm=0），回落后用 0.85s 优雅柔收到厚实真车怠速，绝不突然断崖变小！
     const isPureEv = p.kind === 'ev-jet' || p.id === 'bmw-i3-iconic';
     const isAtIdle = isPureEv
       ? speedKmh < 2.5
@@ -1782,6 +1994,12 @@ export class EngineAudio {
     const targetCoastCalm = overrun ? 1 : 0;
     const coastTau = targetCoastCalm > this.coastCalm ? 0.16 : 0.025;
     this.coastCalm += (targetCoastCalm - this.coastCalm) * (1 - Math.exp(-dt / coastTau));
+
+    // 用户自定义「加油音量 / 收油滑行音量」丝滑插值系数（原地怠速自然回归 1.0 不受误压）
+    const accelVolCfg = Math.max(0.2, Math.min(1.6, cfg.accelVolume ?? 1.0));
+    const coastVolCfg = Math.max(0.0, Math.min(1.6, cfg.coastVolume ?? 1.0));
+    const drivePhaseVol = accelVolCfg * (1 - this.coastCalm) + coastVolCfg * this.coastCalm;
+    const throttleCoastGain = drivePhaseVol * (1 - this.idleCalm) + 1.0 * this.idleCalm;
 
     // 松油瞬间节气门关闭泄压 + 有机非周期排气管反拖“咕噜”呼吸脉动（彻底打破拉平采样死板直线感）
     if (overrun && !this.wasOverrun && this.lastLoad > 0.22) {
@@ -1896,7 +2114,7 @@ export class EngineAudio {
       const toneScale = Math.pow(2, cfg.tone * 0.35);
 
       // 宽体机起飞属于特效档：匀速巡航大幅退隐，深踩油门急加速时才涌出强劲推背感
-      const evCruiseAtten = (1 - this.cruiseCalm * 0.78) * (1 - this.coastCalm * 0.84) * brakeAtten;
+      const evCruiseAtten = (1 - this.cruiseCalm * 0.78) * (1 - this.coastCalm * 0.84) * brakeAtten * throttleCoastGain;
 
       this.jetBreathPhase += dt * 0.55 * Math.PI * 2;
       const breath = 1 + Math.sin(this.jetBreathPhase) * 0.008;
@@ -2110,6 +2328,7 @@ export class EngineAudio {
           packLoudnessMakeup *
           valveLevelScale *
           coastLevelMul *
+          throttleCoastGain *
           (isI3Ev ? i3MotionEnv * dynEnvelope : idleLevelMul * dynEnvelope) *
           (0.75 + 0.28 * cfg.intensity);
       this.lastOutputLevel = sampleLevel;
@@ -2180,30 +2399,46 @@ export class EngineAudio {
     let rpm = rpmInput;
     let load = loadInput;
     let crankingMuted = false;
+    let coldBark = 0;
+
     if (this.starterCrankTimer > 0) {
       this.starterCrankTimer = Math.max(0, this.starterCrankTimer - dt);
       crankingMuted = true;
-      rpm = p.id === 'tractor-195' ? 140 : 240;
+      // 盘车阶段转速指针在 220~260 RPM 轻颤，最后 50ms 第一缸初燃无缝衔接！
+      rpm = p.id === 'tractor-195' ? 140 : 235;
       load = 0;
     } else if (this.starterFlareTimer > 0) {
       this.starterFlareTimer = Math.max(0, this.starterFlareTimer - dt);
-      const progress = Math.max(0, Math.min(1, 1 - this.starterFlareTimer / Math.max(0.2, this.starterDuration)));
-      // 真车地库冷启动咆哮曲线：前 12% 瞬间炸裂蹿上 2300~3400 转，随后 88% (约 1.8~2.2s) 浑厚饱满缓缓沉回怠速！
-      const flare = progress < 0.12 ? Math.pow(progress / 0.12, 0.7) : Math.pow(Math.max(0, 1 - (progress - 0.12) / 0.88), 1.65);
-      const flareRatio = p.id === 'tractor-195' ? 1.15 : p.soundClass === 'na-highrev' ? 2.55 : p.soundClass === 'muscle-sc' ? 2.15 : 2.0;
-      rpm = Math.max(rpm, p.idleRpm * (1 + flareRatio * flare));
-      load = Math.max(load, (p.id === 'tractor-195' ? 0.65 : 0.92) * Math.pow(flare, 0.78));
+      const ft = Math.max(0, this.starterDuration - this.starterFlareTimer);
+      // 真车地库冷启动高怠速舒展回落曲线（3.0~3.8s）：0.14s 干脆冲顶 -> 0.26s 饱满高点短驻 -> 双段优雅缓降至平稳怠速！
+      let flare = 0;
+      if (ft < 0.14) {
+        flare = 1 - Math.pow(Math.max(0, 1 - ft / 0.14), 2.5);
+      } else if (ft < 0.4) {
+        flare = 1 - ((ft - 0.14) / 0.26) * 0.12;
+      } else {
+        const d = ft - 0.4;
+        flare = 0.88 * (0.42 * Math.exp(-d / 0.68) + 0.58 * Math.exp(-d / 1.85));
+      }
+      const targetPeak = Math.max(p.idleRpm + 950, this.starterPeakRpm);
+      rpm = Math.max(rpm, p.idleRpm + (targetPeak - p.idleRpm) * flare);
+      load = Math.max(load, (p.id === 'tractor-195' ? 0.65 : 0.84) * Math.pow(Math.max(0, flare), 1.05));
+      // 着火瞬间 0.45s 极清脆金属排气管初燃激波（驱动 Worklet 与 iOS 金属共振峰！）
+      coldBark = Math.exp(-ft / 0.45) * (1 - Math.exp(-ft / 0.01));
     }
 
-    this.lopePhase += dt * 1.65 * Math.PI * 2;
-    const idleFactor = Math.max(0, 1 - (rpm - p.idleRpm) / 900);
+    // 彻底移除旧版 1.65Hz 固定节拍正弦晃动！只留极轻的非整数倍微颤供仪表指针活体呼吸
+    this.lopePhase += dt * Math.PI * 2;
+    const idleFactor = Math.max(0, 1 - (rpm - p.idleRpm) / 700);
     if (idleFactor > 0 && !crankingMuted) {
-      // 真实发动机怠速自然呼吸微颤（即使原厂平顺车也有 ±12~22 RPM 的活体微动，让仪表指针绝不死板！）
-      const idleBreath = Math.max(0.28, s.lope);
-      rpm += (Math.sin(this.lopePhase) * 0.72 + Math.sin(this.lopePhase * 2.37 + 0.8) * 0.28) * idleBreath * 44 * idleFactor;
+      const organicMicro =
+        Math.sin(this.lopePhase * 0.43) * 0.45 +
+        Math.sin(this.lopePhase * 0.97 + 1.3) * 0.35 +
+        Math.sin(this.lopePhase * 1.51 + 2.7) * 0.2;
+      rpm += organicMicro * 9 * idleFactor;
     }
     if (this.cruiseCalm > 0.05) {
-      rpm += cruiseBreathWave * 16 * this.cruiseCalm;
+      rpm += cruiseBreathWave * 14 * this.cruiseCalm;
     }
 
     const rpmNorm = Math.max(
@@ -2238,46 +2473,67 @@ export class EngineAudio {
     }
     this.lastLoad = load;
 
-    // 1. AudioWorklet 逐缸脉冲
+    // 1. AudioWorklet 逐缸脉冲 + 冷启清脆金属波前
     if (this.workletNode) {
       this.workletNode.parameters.get('rpm')?.setTargetAtTime(rpm, now, 0.015);
       this.workletNode.parameters.get('load')?.setTargetAtTime(Math.min(1, load + attackBoost * 0.5), now, 0.02);
       this.workletNode.parameters.get('overrun')?.setTargetAtTime(overrun ? 1 : 0, now, 0.02);
+      this.workletNode.parameters.get('coldBark')?.setTargetAtTime(coldBark, now, 0.015);
     }
 
-    // 2. 谐波振荡器（195 单缸柴油机与收油滑行彻底静音连续振荡器，确保炮炮分明、绝无连续嗡鸣！）
+    // 2. 谐波振荡器：怠速、收油与定速巡航彻底压低电子振荡器，100% 保留当前发动机真实逐缸声浪（彻底消灭定速刺耳电子音与收油飞机音！）
     const isDieselTractor = (s.pulse.dieselKnock ?? 0) > 0.1;
     const baseFreq = Math.max(4, rpm / 120);
     this.oscA?.frequency.setTargetAtTime(baseFreq, now, 0.015);
     this.oscB?.frequency.setTargetAtTime(baseFreq * 1.004, now, 0.015);
-    const baseOscMix = isDieselTractor ? 0.0001 : this.workletReady ? 0.24 : 0.98;
+    const lowRpmOscDamp = Math.max(0.02, Math.min(1, (rpm - p.idleRpm - 320) / 1400));
+    const cruiseOscDamp = 1 - this.cruiseCalm * 0.96;
+    const baseOscMix = isDieselTractor ? 0.0001 : this.workletReady ? 0.2 * lowRpmOscDamp * cruiseOscDamp : 0.98;
     const coastOscMix = isDieselTractor
       ? 0.0001
       : this.workletReady
-        ? baseOscMix * (1 - this.coastCalm * 0.99)
-        : baseOscMix * (1 - this.coastCalm * 0.72);
-    this.oscMix?.gain.setTargetAtTime(Math.max(0.0001, coastOscMix), now, 0.025);
-    // 195 拖拉机露天短直烟囱几乎零混响；多缸车收油压低湿声
-    this.wetGain?.gain.setTargetAtTime(isDieselTractor ? 0.04 : s.exhaustIR.wet * (1 - this.coastCalm * 0.78), now, 0.03);
+        ? baseOscMix * (1 - this.coastCalm * 0.995)
+        : baseOscMix * (1 - this.coastCalm * 0.78);
+    this.oscMix?.gain.setTargetAtTime(Math.max(0.0001, coastOscMix), now, 0.02);
+    // 收油压低湿声避免飞机长鸣；定速保留适度温暖车厢感
+    this.wetGain?.gain.setTargetAtTime(isDieselTractor ? 0.04 : s.exhaustIR.wet * (1 - this.coastCalm * 0.72) * (1 - this.cruiseCalm * 0.35), now, 0.03);
 
-    // 3. 给油/收油低通截止（饱满浑厚的反拖声浪：保持无飞机闷声的清晰颗粒，同时抬升滑行电平 +4~6 dB！）
+    // 3. 给油/收油低通截止 + 按 7 大发动机布局差异化怠速特征窗口（彻底告别所有车怠速被一刀切到 300Hz 听着都一样！）
     const rpmCurve = Math.pow(rpmNorm, cls.rpmExp);
     const highRevBright = p.soundClass === 'na-highrev' ? 0.85 + 0.45 * rpmCurve : 1.0;
-    // 怠速保留厚实可闻的真车排气存在感（仅柔收 46%，绝不把着火后的怠速砍成静音！）
-    const idleLevelMul = isDieselTractor ? 1 - this.idleCalm * 0.14 : 1 - this.idleCalm * 0.46;
-    const idleCutMul = isDieselTractor ? 1 - this.idleCalm * 0.08 : 1 - this.idleCalm * 0.32;
+    const isExoticHighIdle = p.cylinders >= 10 || p.id === 'ferrari-458' || p.id === 'mclaren-765lt' || p.id === 'lambo-temerario';
+    const isBoxerIdle = p.id === 'porsche-gt3rs' || p.id === 'porsche-turbos';
+    const isCrossV8Idle = p.id === 'amg-gt' || p.id === 'dodge-hellcat' || p.id === 'bmw-m5' || p.id === 'bmw-x5m';
+    const isFiveCylIdle = p.cylinders === 5;
+    // 每种发动机怠速下限截止频率各自独立：V10/V12 与平面曲轴超跑保持 1400~1900Hz 清脆赛车金属味；水平对置保 1250Hz 砂砾机械感；十字 V8 保 680Hz 煮水低吼！
+    const idleCutoffFloor = isExoticHighIdle
+      ? 1520
+      : isBoxerIdle
+        ? 1240
+        : isFiveCylIdle
+          ? 960
+          : isCrossV8Idle
+            ? 640
+            : p.cylinders === 6
+              ? 820
+              : 580;
+    // 彻底修复旧版三重衰减把怠速压成蚊子哼的 Bug：原地怠速保留 92% 清晰饱满存在感，每台车怠速清清楚楚各具特色又不吵耳！
+    const idleLevelMul = isDieselTractor ? 1 - this.idleCalm * 0.14 : 1 - this.idleCalm * 0.08;
+    const idleCutMul = isDieselTractor ? 1 - this.idleCalm * 0.08 : isExoticHighIdle || isBoxerIdle ? 1 - this.idleCalm * 0.06 : 1 - this.idleCalm * 0.12;
+    // 真车松油后自然柔和回落约 -3.5 dB（不再用旧版 coastMakeup 反向撑大，同时绝不把低通砍死成电子正弦滑音！）
     const coastLevelMul = Math.max(
-      0.82,
-      (1 - this.coastCalm * cls.coastAtten) * (1 + flutterSignal * 0.55) * (1 - liftOffWave * 0.04)
+      0.62,
+      (1 - this.coastCalm * (0.28 - 0.1 * rpmNorm)) * (1 + flutterSignal * 0.25) * (1 - liftOffWave * 0.04)
     );
     const coastCutMul = Math.max(
-      0.72,
-      (1 - this.coastCalm * (isBraking ? 0.24 : 0.16)) * (1 + flutterSignal * 0.55 - liftOffWave * 0.06)
+      0.78,
+      (1 - this.coastCalm * (isBraking ? 0.18 : 0.12)) * (1 + flutterSignal * 0.2)
     );
-    // 滑行态动态补偿：弥补 load 归 0 带来的能量落差，让降速收油与高转降档反拖浑厚饱满、绝不发虚！
-    const coastMakeup = isDieselTractor ? 1.0 : 1 + this.coastCalm * (0.28 + 0.22 * rpmNorm);
-    const cruiseCutAtten = Math.min(0.8, cls.cruiseAtten * 0.96);
-    const cruiseBreathAmp = 1 + cruiseBreathWave * 0.04 * this.cruiseCalm;
+    const coastMakeup = 1.0;
+    // 定速巡航柔化隔音玻璃质感（绝不把声音抽成 7% 干瘪刺耳电子蜂鸣！柔和降约 -10dB，温暖保留原车真实低沉声浪）
+    const cruiseVolAtten = Math.min(0.68, cls.cruiseAtten * 0.74);
+    const cruiseCutAtten = Math.min(0.62, cls.cruiseAtten * 0.68);
+    const cruiseBreathAmp = 1 + cruiseBreathWave * 0.03 * this.cruiseCalm;
     const valveCutoffScale = isDieselTractor
       ? Math.max(0.82, modeSpec.cut * idleCutMul)
       : modeSpec.cut * cls.highFreqScale * highRevBright * activeValveCut * (1 - this.cruiseCalm * cruiseCutAtten) * idleCutMul * coastCutMul;
@@ -2289,31 +2545,39 @@ export class EngineAudio {
         brakeAtten *
         activeValveVol *
         coastMakeup *
-        (1 - this.cruiseCalm * cls.cruiseAtten) *
+        (1 - this.cruiseCalm * cruiseVolAtten) *
         cruiseBreathAmp *
         idleLevelMul *
         coastLevelMul;
     const toneScale = Math.pow(2, cfg.tone * 0.55);
     const [cutMin, cutMax] = s.cutoff;
+    const rawOnCutoff =
+      (cutMin + (cutMax - cutMin) * Math.pow(rpmNorm, cls.rpmExp * 0.9) * (0.4 + 0.68 * load)) *
+        toneScale *
+        valveCutoffScale *
+        (1 + attackBoost) +
+      coldBark * (isExoticHighIdle ? 3200 : isBoxerIdle ? 2600 : 2100);
+    // 亲耳验收 v2 关键点：收油保留 950~3400Hz 真实排气机械谐波（绝不砍死到 320Hz 变成电子正弦滑音！）
+    const cruiseFloor = isExoticHighIdle ? 480 : 340;
+    const overrunTargetCut = isExoticHighIdle
+      ? 1250 + 2150 * rpmNorm
+      : isCrossV8Idle
+        ? 850 + 1500 * rpmNorm
+        : 950 + 1700 * rpmNorm;
+    const effectiveFloor = overrun
+      ? overrunTargetCut
+      : idleCutoffFloor * (1 - this.cruiseCalm) + cruiseFloor * this.cruiseCalm;
     const onCutoff = isDieselTractor
       ? Math.min(5800, Math.max(1850, (cutMin + (cutMax - cutMin) * (0.25 + 0.75 * load)) * toneScale * (overrun ? 0.72 : 1)))
-      : Math.min(
-          11500,
-          Math.max(
-            160,
-            (cutMin + (cutMax - cutMin) * Math.pow(rpmNorm, cls.rpmExp * 0.9) * (0.4 + 0.68 * load)) *
-              toneScale *
-              valveCutoffScale *
-              (1 + attackBoost)
-          )
-        );
+      : Math.min(11500, Math.max(effectiveFloor * toneScale, rawOnCutoff));
     this.onExhaust?.frequency.setTargetAtTime(onCutoff, now, 0.025);
-    const targetQ = isDieselTractor ? 0.75 : overrun ? 0.72 : s.resonance * (1 - this.cruiseCalm * 0.35);
+    // 定速巡航压平滤波器 Q 值至 0.68 彻底消灭共振峰刺耳电子啸叫；收油保持 0.85 真实金属排气管韵味
+    const targetQ = isDieselTractor ? 0.75 : overrun ? 0.85 : Math.max(0.68, s.resonance * (1 - this.cruiseCalm * 0.52));
     this.onExhaust?.Q.setTargetAtTime(targetQ, now, 0.035);
-    this.offExhaust?.frequency.setTargetAtTime(Math.max(isDieselTractor ? 1100 : 180, onCutoff * 0.72), now, 0.03);
-    this.harshCutLP?.frequency.setTargetAtTime(isDieselTractor ? 5200 : Math.max(360, 5400 * toneScale * valveCutoffScale), now, 0.05);
+    this.offExhaust?.frequency.setTargetAtTime(Math.max(isDieselTractor ? 1100 : 420, onCutoff * 0.84), now, 0.03);
+    this.harshCutLP?.frequency.setTargetAtTime(isDieselTractor ? 5200 : Math.max(overrun ? 2600 : 680, 5400 * toneScale * valveCutoffScale), now, 0.05);
 
-    const mix = isDieselTractor ? 0.96 : overrun ? 0.14 : Math.max(0.24, Math.min(1, 0.34 + load * 0.66));
+    const mix = isDieselTractor ? 0.96 : overrun ? 0.58 : Math.max(0.28, Math.min(1, 0.36 + load * 0.64));
     this.onGain?.gain.setTargetAtTime(Math.sin((Math.PI / 2) * mix), now, 0.03);
     this.offGain?.gain.setTargetAtTime(Math.cos((Math.PI / 2) * mix), now, 0.03);
 
@@ -2321,10 +2585,11 @@ export class EngineAudio {
     this.burbleGain?.gain.setTargetAtTime(0.0001, now, 0.03);
 
     this.firingEQ?.frequency.setTargetAtTime(Math.max(48, Math.min(1600, firingFreq)), now, 0.02);
-    const firingEqDb = isDieselTractor ? 0 : overrun ? -3.0 : 3.2 - this.cruiseCalm * 5.2;
+    // 定速巡航保留柔和基频温暖感（+1.2 dB 而非 -2 dB 抽干变刺耳！），收油平直不发闷
+    const firingEqDb = isDieselTractor ? 0 : overrun ? -0.4 : 3.2 - this.cruiseCalm * 2.0;
     this.firingEQ?.gain.setTargetAtTime(firingEqDb, now, 0.04);
 
-    // 4. 车载低音炮次谐波通道（195 单缸拖拉机彻底关闭连续正弦低音炮，绝不填平炮间空隙！）
+    // 4. 车载低音炮次谐波通道（定速保留 28% 温暖托底避免单薄刺耳；收油仍压低防飞机闷声！）
     let subFreq = firingFreq;
     while (subFreq > 108) subFreq *= 0.5;
     while (subFreq < 52) subFreq *= 2;
@@ -2336,24 +2601,25 @@ export class EngineAudio {
         cls.subBassScale *
         cfg.subBass *
         modeSpec.sub *
-        (1 - this.cruiseCalm * Math.min(0.9, cls.cruiseAtten * 1.05)) *
-        (1 - this.idleCalm * 0.88) *
-        (1 - this.coastCalm * 0.82);
+        (1 - this.cruiseCalm * 0.72) *
+        (1 - this.idleCalm * 0.78) *
+        (1 - this.coastCalm * 0.86);
     const subAmount = Math.min(
       0.46, // 地狱猫等肌肉车低频防过载护栏，避免车机座椅低音炮轰头失真；收油大幅压低纯正弦次低音彻底消灭飞机降落嗡嗡音！
-      subWeight * 0.35 * (0.14 + 0.36 * load + 0.14 * (1 - rpmNorm * 0.4) + attackBoost * 0.3) * (overrun ? 0.14 : 1.0)
+      subWeight * 0.35 * throttleCoastGain * (0.14 + 0.36 * load + 0.14 * (1 - rpmNorm * 0.4) + attackBoost * 0.3) * (overrun ? 0.14 : 1.0)
     );
     this.subGain?.gain.setTargetAtTime(subAmount, now, 0.028);
 
-    // 5. 引擎主动态音量（盘车期间压低主引擎让起动马达清晰凸显，着火瞬间轰然释放！）
-    const crankGate = crankingMuted ? 0.04 : 1.0;
+    // 5. 引擎主动态音量（盘车期间短暂让位，着火瞬间清脆释放，回落怠速后优雅厚实且绝不吵耳，并叠加用户自定义加油/收油音量！）
+    const crankGate = crankingMuted ? 0.06 : 1.0;
     const levelVal =
       s.gain *
       crankGate *
       valveLevelScale *
+      throttleCoastGain *
       (cls.baseVol + cls.rpmWeight * rpmCurve + cls.loadWeight * load) *
       (0.75 + 0.35 * cfg.intensity) *
-      (1 + attackBoost * 0.55);
+      (1 + attackBoost * 0.55 + coldBark * 0.24);
     this.lastOutputLevel = levelVal;
     this.engineLevel?.gain.setTargetAtTime(levelVal, now, 0.025);
 
@@ -2367,11 +2633,11 @@ export class EngineAudio {
         ? s.supercharger * Math.pow(scBypassClose, 1.1) * (0.28 + 0.72 * scRpmEnv) * 0.28
         : 0;
 
-    // 真实涡轮增压起压频段 1.08k~3.33kHz（定速关阀时同步收拢进气白噪与涡轮哨音，彻底静谧）
+    // 真实涡轮增压起压频段 1.08k~3.33kHz（收油与定速立即彻底静音，杜绝任何高音哨叫/风噪声！）
     const turboFreq = 1080 + this.boost * 2250;
     const turboGainVal =
-      overrun || load < 0.25 ? 0.0001 : s.turbo * this.boost * 0.022 * (1 - this.coastCalm) * (1 - this.cruiseCalm * 0.92);
-    const intakeGainVal = s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.2 * (1 - this.coastCalm) * (1 - this.cruiseCalm * 0.92);
+      overrun || load < 0.25 || this.cruiseCalm > 0.3 ? 0.0001 : s.turbo * this.boost * 0.022 * (1 - this.coastCalm) * (1 - this.cruiseCalm);
+    const intakeGainVal = overrun || load < 0.16 ? 0.0001 : s.intake * load * (0.2 + 0.8 * rpmNorm) * 0.18 * (1 - this.coastCalm) * (1 - this.cruiseCalm);
 
     if (this.usingNativeIos) {
       this.postNative({
@@ -2392,7 +2658,9 @@ export class EngineAudio {
         cscf: scBaseFreq,
         cscg: scGainVal,
         cig: intakeGainVal,
-        cp: cfg.popsEnabled
+        cp: cfg.popsEnabled,
+        cb: coldBark,
+        ccr: this.cruiseCalm
       });
       return { bovFired, displayRpm: rpm };
     }
