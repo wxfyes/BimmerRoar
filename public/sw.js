@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bimmer-roar-v38';
+const CACHE_NAME = 'bimmer-roar-v39';
 const CORE_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg', '/worklets/engine-processor.js'];
 
 self.addEventListener('install', (event) => {

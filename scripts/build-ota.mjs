@@ -70,7 +70,7 @@ const manifest = {
   size: compressed.length,
   fileCount: files.length,
   sha256,
-  notes: '深度优化安卓 Chrome 网页版音频流畅度（查表加速 + 大缓冲抗抖 + 去除 SVG 模糊黑洞），彻底告别一卡一卡',
+  notes: '升级多通道自动容错热更新（支持多个国内镜像源 + 原生通道保底）',
   builtAt: new Date().toISOString()
 };
 

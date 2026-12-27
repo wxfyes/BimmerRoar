@@ -115,8 +115,8 @@ public final class OtaUpdater {
                 cb.onProgress("downloading", 5);
                 URL url = new URL(bundleUrl);
                 conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(60000);
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(240000);
                 conn.setRequestProperty("Cache-Control", "no-cache");
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {

@@ -3,13 +3,14 @@
  */
 import { isNativeAppShell, resolveApiUrl } from './accessManager';
 
-export const APP_WEB_VERSION = '1.9.3';
+export const APP_WEB_VERSION = '1.9.4';
 
 export interface RemoteVersionInfo {
   webVersion: string;
   minNativeVersion: string;
   latestNativeVersion: string;
   bundleUrl: string;
+  bundleUrls?: string[]; // 多通道有序列表（国内高速源优先，原生 mnsl.2233023.xyz 永远保底）
   size: number;
   sha256: string;
   notes: string;
@@ -198,28 +199,59 @@ export async function checkAppUpdate(): Promise<UpdateCheckResult> {
   }
 }
 
-/** 触发原生 OTA 下载解压与无感重启切换 */
+/** 触发原生 OTA 下载解压与无感重启切换（支持多通道自动容错轮询，某通道超时/失败自动切下一备用通道！） */
 export function startNativeOtaInstall(
   remote: RemoteVersionInfo,
   onEvent: (ev: OtaProgressEvent) => void
 ): boolean {
-  window.__onOtaEvent = onEvent;
+  const candidates = Array.from(
+    new Set(
+      [...(Array.isArray(remote.bundleUrls) ? remote.bundleUrls : []), remote.bundleUrl]
+        .map((u) => (u || '').trim())
+        .filter((u) => /^https?:\/\//i.test(u))
+    )
+  );
+  if (candidates.length === 0) return false;
+
   const android = getAndroidOtaBridge();
-  if (android?.applyOtaUpdate) {
-    android.applyOtaUpdate(remote.bundleUrl, remote.webVersion, remote.sha256 || '');
-    return true;
-  }
   const ios = getIosOtaBridge();
-  if (ios) {
-    ios.postMessage({
-      cmd: 'otaApply',
-      url: remote.bundleUrl,
-      version: remote.webVersion,
-      sha256: remote.sha256 || ''
-    });
-    return true;
-  }
-  return false;
+  if (!android?.applyOtaUpdate && !ios) return false;
+
+  let idx = 0;
+
+  const launchChannel = (channelIdx: number) => {
+    const url = candidates[channelIdx];
+    const total = candidates.length;
+    if (channelIdx > 0) {
+      onEvent({
+        type: 'progress',
+        stage: `switching_${channelIdx + 1}_${total}`,
+        percent: 6
+      });
+    }
+    if (android?.applyOtaUpdate) {
+      android.applyOtaUpdate(url, remote.webVersion, remote.sha256 || '');
+    } else if (ios) {
+      ios.postMessage({
+        cmd: 'otaApply',
+        url,
+        version: remote.webVersion,
+        sha256: remote.sha256 || ''
+      });
+    }
+  };
+
+  window.__onOtaEvent = (ev) => {
+    if (ev.type === 'error' && idx + 1 < candidates.length) {
+      idx += 1;
+      launchChannel(idx);
+      return;
+    }
+    onEvent(ev);
+  };
+
+  launchChannel(0);
+  return true;
 }
 
 export function formatBytesMb(bytes: number): string {

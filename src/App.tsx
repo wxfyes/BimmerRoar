@@ -1870,7 +1870,9 @@ export const App: React.FC = () => {
                         ? '正在校验并解压热更包…'
                         : otaProgress.stage === 'applying' || otaProgress.stage === 'done'
                           ? '安装完成，正在无感重启驾驶舱…'
-                          : '正在高速下载更新包…'}
+                          : otaProgress.stage.startsWith('switching_')
+                            ? `当前线路较慢，已自动切换备用通道 (${otaProgress.stage.replace('switching_', '').replace('_', '/')})…`
+                            : '正在下载更新包（若直连较慢请耐心稍候）…'}
                     </span>
                     <strong>{otaProgress.percent}%</strong>
                   </div>
