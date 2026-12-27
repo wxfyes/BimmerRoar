@@ -22,6 +22,7 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.ServerPath;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.ref.WeakReference;
@@ -52,6 +53,16 @@ public class MainActivity extends BridgeActivity {
     private String lastExternalName = "";
 
     @Override
+    protected void load() {
+        // 在 Bridge 初始化前即指定已校验的 OTA 目录，首帧直接加载新版，彻底消除先载老包再重载与缓存竞态
+        String otaBasePath = OtaUpdater.resolveStartupBasePath(this);
+        if (otaBasePath != null) {
+            bridgeBuilder.setServerPath(new ServerPath(ServerPath.PathType.BASE_PATH, otaBasePath));
+        }
+        super.load();
+    }
+
+    @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         activeInstance = new WeakReference<>(this);
@@ -63,12 +74,6 @@ public class MainActivity extends BridgeActivity {
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setGeolocationEnabled(true);
             webView.addJavascriptInterface(new AndroidRoarBridge(), "BimmerAndroid");
-        }
-
-        // 若本地已有通过校验的 OTA 热更包，则自动切换至热更目录（带防变砖回滚）
-        String otaBasePath = OtaUpdater.resolveStartupBasePath(this);
-        if (otaBasePath != null && getBridge() != null) {
-            getBridge().setServerBasePath(otaBasePath);
         }
 
         setupAudioRouteMonitor();
@@ -447,6 +452,10 @@ public class MainActivity extends BridgeActivity {
                 public void onSuccess(String ver, String dirPath) {
                     mainHandler.post(() -> {
                         if (getBridge() != null) {
+                            WebView wv = getBridge().getWebView();
+                            if (wv != null) {
+                                wv.clearCache(true);
+                            }
                             getBridge().setServerBasePath(dirPath);
                         }
                     });

@@ -101,8 +101,8 @@ export default {
     // 1.5 软件版本与 OTA 热更新清单（免重装热更新 + 原生大版本引导）
     if (path === '/api/version' && request.method === 'GET') {
       let manifest: Record<string, unknown> = {
-        version: '1.9.2',
-        minNativeVersion: '1.9.2',
+        version: '1.9.5',
+        minNativeVersion: '1.9.5',
         bundlePath: '/ota/bundle.brp',
         size: 0,
         sha256: '',
@@ -119,7 +119,7 @@ export default {
         }
       }
       const origin = url.origin;
-      const webVer = String(manifest.version || '1.9.4');
+      const webVer = String(manifest.version || '1.9.5');
       const bundlePath = String(manifest.bundlePath || '/ota/bundle.brp');
       const nativeFallbackUrl = bundlePath.startsWith('http') ? bundlePath : `${origin}${bundlePath}`;
 
@@ -143,8 +143,8 @@ export default {
 
       return jsonRes({
         webVersion: webVer,
-        minNativeVersion: env.MIN_NATIVE_VERSION || String(manifest.minNativeVersion || '1.9.2'),
-        latestNativeVersion: env.LATEST_NATIVE_VERSION || String(manifest.minNativeVersion || '1.9.2'),
+        minNativeVersion: env.MIN_NATIVE_VERSION || String(manifest.minNativeVersion || '1.9.5'),
+        latestNativeVersion: env.LATEST_NATIVE_VERSION || String(manifest.minNativeVersion || '1.9.5'),
         bundleUrl: mirrorList[0],
         bundleUrls: mirrorList,
         size: Number(manifest.size || 0),

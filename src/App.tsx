@@ -607,7 +607,10 @@ export const App: React.FC = () => {
     };
 
     window.__onCarPlayStateChange = handleCarPlay;
-    window.__onNativeBridgeReady = () => pingReady(true);
+    window.__onNativeBridgeReady = () => {
+      confirmOtaBootReady();
+      pingReady(true);
+    };
     pingReady(true);
     const t1 = window.setTimeout(() => pingReady(false), 300);
     const t2 = window.setTimeout(() => pingReady(false), 1000);

@@ -77,7 +77,7 @@ export function isNativeAppShell(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as unknown as {
     BimmerAndroid?: unknown;
-    webkit?: { messageHandlers?: { bimmerAudio?: unknown } };
+    webkit?: { messageHandlers?: { bimmerAudio?: unknown; bimmerNative?: unknown } };
     Capacitor?: { isNativePlatform?: () => boolean };
   };
   const proto = window.location.protocol;
@@ -85,6 +85,7 @@ export function isNativeAppShell(): boolean {
   return Boolean(
     w.BimmerAndroid ||
       w.webkit?.messageHandlers?.bimmerAudio ||
+      w.webkit?.messageHandlers?.bimmerNative ||
       w.Capacitor?.isNativePlatform?.() ||
       proto === 'capacitor:' ||
       proto === 'file:' ||

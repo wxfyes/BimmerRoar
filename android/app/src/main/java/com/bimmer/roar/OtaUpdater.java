@@ -20,13 +20,16 @@ import java.util.zip.InflaterInputStream;
  * BimmerRoar Android 零依赖 OTA 热更新器（BRP1 + RFC1951 raw deflate + SHA-256 校验 + 防变砖自动回滚）
  */
 public final class OtaUpdater {
-    public static final String BUILT_NATIVE_VERSION = "1.9.2";
+    public static final String BUILT_NATIVE_VERSION = "1.9.5";
 
     private static final String PREFS = "bimmer_ota_prefs";
-    private static final String KEY_ACTIVE_DIR = "active_dir";
+    private static final String KEY_ACTIVE_FOLDER = "active_folder";
+    private static final String KEY_LEGACY_ACTIVE_DIR = "active_dir";
     private static final String KEY_ACTIVE_VER = "active_ver";
-    private static final String KEY_PENDING_BOOT = "pending_boot";
+    private static final String KEY_ACTIVE_VERIFIED = "active_verified";
+    private static final String KEY_BOOT_ATTEMPTS = "boot_attempts";
     private static final String KEY_NATIVE_VER = "built_native_ver";
+    private static final int MAX_UNVERIFIED_BOOT_ATTEMPTS = 3;
 
     public interface Callback {
         void onProgress(String stage, int percent);
@@ -36,49 +39,86 @@ public final class OtaUpdater {
 
     private OtaUpdater() {}
 
+    private static File getBundlesRoot(Context ctx) {
+        return new File(ctx.getFilesDir(), "ota_bundles");
+    }
+
+    private static String resolveActiveFolderName(SharedPreferences sp) {
+        String folder = sp.getString(KEY_ACTIVE_FOLDER, "");
+        if (folder != null && !folder.isEmpty()) {
+            return folder;
+        }
+        String legacyDir = sp.getString(KEY_LEGACY_ACTIVE_DIR, "");
+        if (legacyDir != null && !legacyDir.isEmpty()) {
+            String name = new File(legacyDir).getName();
+            if (!name.isEmpty()) {
+                sp.edit()
+                        .putString(KEY_ACTIVE_FOLDER, name)
+                        .remove(KEY_LEGACY_ACTIVE_DIR)
+                        .commit();
+                return name;
+            }
+        }
+        return "";
+    }
+
     /**
-     * 启动时检查是否应应用已下载的热更目录；若上次热更未能正常渲染（pending_boot 仍为 true），
-     * 或 App 刚通过安装新 APK 升级了原生底包，则自动安全回滚回内置底包，100% 永不变砖！
+     * 启动时检查是否应应用已下载的热更目录：
+     * 1. 若覆盖安装了新版原生 APK，则清空旧 OTA 并使用最新内置底包
+     * 2. 若热更包已通过 confirmReady 健康验证，则永久直接启动、永不再触发误回滚
+     * 3. 若未验证的新包连续 3 次启动均未确认成功，才判定坏包安全回滚，100% 永不变砖！
      */
     public static String resolveStartupBasePath(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String savedNative = sp.getString(KEY_NATIVE_VER, "");
         if (!BUILT_NATIVE_VERSION.equals(savedNative)) {
             clearAllOta(ctx);
-            sp.edit().putString(KEY_NATIVE_VER, BUILT_NATIVE_VERSION).apply();
             return null;
         }
 
-        String activeDir = sp.getString(KEY_ACTIVE_DIR, null);
-        boolean pendingBoot = sp.getBoolean(KEY_PENDING_BOOT, false);
-        if (pendingBoot) {
-            // 上一次热更包启动异常未调用 confirmReady，自动回滚到内置底包
+        String activeFolder = resolveActiveFolderName(sp);
+        if (activeFolder.isEmpty()) {
+            return null;
+        }
+
+        File targetDir = new File(getBundlesRoot(ctx), activeFolder);
+        File index = new File(targetDir, "index.html");
+        if (!index.isFile() || index.length() <= 64) {
             clearAllOta(ctx);
             return null;
         }
 
-        if (activeDir != null && !activeDir.isEmpty()) {
-            File index = new File(activeDir, "index.html");
-            if (index.isFile() && index.length() > 64) {
-                sp.edit().putBoolean(KEY_PENDING_BOOT, true).apply();
-                return activeDir;
-            }
-            clearAllOta(ctx);
+        if (sp.getBoolean(KEY_ACTIVE_VERIFIED, false)) {
+            return targetDir.getAbsolutePath();
         }
-        return null;
+
+        int attempts = sp.getInt(KEY_BOOT_ATTEMPTS, 0);
+        if (attempts >= MAX_UNVERIFIED_BOOT_ATTEMPTS) {
+            clearAllOta(ctx);
+            return null;
+        }
+
+        sp.edit().putInt(KEY_BOOT_ATTEMPTS, attempts + 1).commit();
+        return targetDir.getAbsolutePath();
     }
 
-    /** 前端正常启动渲染后调用：确认本次热更健康，解除回滚标记并清理旧版本目录 */
+    /** 前端正常启动渲染后调用：同步落盘确认本次热更健康，并按目录名精确清理旧版本目录 */
     public static void confirmReady(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        sp.edit().putBoolean(KEY_PENDING_BOOT, false).apply();
-        String activeDir = sp.getString(KEY_ACTIVE_DIR, "");
-        File root = new File(ctx.getFilesDir(), "ota_bundles");
+        String activeFolder = resolveActiveFolderName(sp);
+        if (activeFolder.isEmpty()) return;
+
+        sp.edit()
+                .putBoolean(KEY_ACTIVE_VERIFIED, true)
+                .putInt(KEY_BOOT_ATTEMPTS, 0)
+                .commit();
+
+        File root = getBundlesRoot(ctx);
         if (root.isDirectory()) {
             File[] children = root.listFiles();
             if (children != null) {
                 for (File child : children) {
-                    if (!child.getAbsolutePath().equals(activeDir)) {
+                    if (!activeFolder.equals(child.getName())) {
                         deleteRecursively(child);
                     }
                 }
@@ -93,12 +133,14 @@ public final class OtaUpdater {
     public static void clearAllOta(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         sp.edit()
-                .remove(KEY_ACTIVE_DIR)
+                .remove(KEY_ACTIVE_FOLDER)
+                .remove(KEY_LEGACY_ACTIVE_DIR)
                 .remove(KEY_ACTIVE_VER)
-                .putBoolean(KEY_PENDING_BOOT, false)
+                .putBoolean(KEY_ACTIVE_VERIFIED, false)
+                .putInt(KEY_BOOT_ATTEMPTS, 0)
                 .putString(KEY_NATIVE_VER, BUILT_NATIVE_VERSION)
-                .apply();
-        deleteRecursively(new File(ctx.getFilesDir(), "ota_bundles"));
+                .commit();
+        deleteRecursively(getBundlesRoot(ctx));
     }
 
     /** 后台线程下载 BRP1 热更包 -> SHA-256 校验 -> 解压校验 index.html -> 回调切换目录 */
@@ -163,8 +205,9 @@ public final class OtaUpdater {
                 cb.onProgress("extracting", 80);
                 String safeVer = (targetVersion != null ? targetVersion : "latest")
                         .replaceAll("[^a-zA-Z0-9._-]", "_");
-                File root = new File(ctx.getFilesDir(), "ota_bundles");
-                File targetDir = new File(root, safeVer + "_" + System.currentTimeMillis());
+                String folderName = safeVer + "_" + System.currentTimeMillis();
+                File root = getBundlesRoot(ctx);
+                File targetDir = new File(root, folderName);
                 if (!targetDir.mkdirs() && !targetDir.isDirectory()) {
                     cb.onError("无法创建本地更新目录");
                     return;
@@ -235,11 +278,13 @@ public final class OtaUpdater {
                 cb.onProgress("applying", 96);
                 SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                 sp.edit()
-                        .putString(KEY_ACTIVE_DIR, targetDir.getAbsolutePath())
+                        .putString(KEY_ACTIVE_FOLDER, folderName)
+                        .remove(KEY_LEGACY_ACTIVE_DIR)
                         .putString(KEY_ACTIVE_VER, targetVersion != null ? targetVersion : "")
-                        .putBoolean(KEY_PENDING_BOOT, true)
+                        .putBoolean(KEY_ACTIVE_VERIFIED, false)
+                        .putInt(KEY_BOOT_ATTEMPTS, 0)
                         .putString(KEY_NATIVE_VER, BUILT_NATIVE_VERSION)
-                        .apply();
+                        .commit();
 
                 cb.onProgress("done", 100);
                 cb.onSuccess(targetVersion != null ? targetVersion : "", targetDir.getAbsolutePath());

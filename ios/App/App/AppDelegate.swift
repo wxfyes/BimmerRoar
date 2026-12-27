@@ -17,6 +17,25 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// 自定义根桥接控制器：第 0 毫秒直接以已校验 OTA 目录启动，并在 loadWebView 前同步挂好原生桥，杜绝闪回老包与 confirmReady 竞态
+@objc(BimmerBridgeViewController)
+class BimmerBridgeViewController: CAPBridgeViewController {
+    override func instanceDescriptor() -> InstanceDescriptor {
+        let descriptor = super.instanceDescriptor()
+        if let otaDir = BimmerOtaUpdater.resolveStartupBasePath() {
+            descriptor.appLocation = URL(fileURLWithPath: otaDir, isDirectory: true)
+        }
+        return descriptor
+    }
+
+    override func capacitorDidLoad() {
+        super.capacitorDidLoad()
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            appDelegate.attachWebViewBridge(to: self)
+        }
+    }
+}
+
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate, WKScriptMessageHandler {
 
@@ -48,7 +67,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     // WKWebView 原生音频桥接状态
     private let bridgeMessageName = "bimmerNative"
     private weak var attachedWebView: WKWebView?
-    private var otaStartupApplied = false
 
     // CarPlay 路由监测状态（零 Entitlement，无线/有线 CarPlay 全支持）
     private var isCarPlayConnected = false
@@ -307,31 +325,24 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
     }
 
     // MARK: - WKWebView 桥接绑定与指令分发
+    func attachWebViewBridge(to rootVC: CAPBridgeViewController) {
+        guard let webView = rootVC.webView else { return }
+        if self.attachedWebView === webView { return }
+
+        let ucc = webView.configuration.userContentController
+        ucc.removeScriptMessageHandler(forName: self.bridgeMessageName)
+        ucc.add(WeakScriptMessageHandler(delegate: self), name: self.bridgeMessageName)
+        self.attachedWebView = webView
+
+        webView.evaluateJavaScript("window.__bimmerNativeBridge = true; window.__onNativeBridgeReady && window.__onNativeBridgeReady();", completionHandler: nil)
+        self.checkCarPlayRouteChange(isInitial: true)
+    }
+
     private func attachWebViewBridgeIfNeeded() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self,
-                  let rootVC = self.window?.rootViewController as? CAPBridgeViewController,
-                  let webView = rootVC.webView else { return }
-
-            if self.attachedWebView === webView { return }
-
-            // 首次挂载时检查是否存在已通过校验的 OTA 热更目录（带防变砖自动回滚）
-            if !self.otaStartupApplied {
-                self.otaStartupApplied = true
-                if let otaDir = BimmerOtaUpdater.resolveStartupBasePath() {
-                    if rootVC.getServerBasePath() != otaDir {
-                        rootVC.setServerBasePath(path: otaDir)
-                    }
-                }
-            }
-
-            let ucc = webView.configuration.userContentController
-            ucc.removeScriptMessageHandler(forName: self.bridgeMessageName)
-            ucc.add(WeakScriptMessageHandler(delegate: self), name: self.bridgeMessageName)
-            self.attachedWebView = webView
-
-            webView.evaluateJavaScript("window.__bimmerNativeBridge = true; window.__onNativeBridgeReady && window.__onNativeBridgeReady();", completionHandler: nil)
-            self.checkCarPlayRouteChange(isInitial: true)
+                  let rootVC = self.window?.rootViewController as? CAPBridgeViewController else { return }
+            self.attachWebViewBridge(to: rootVC)
         }
     }
 
@@ -573,8 +584,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate, CLLocationManagerDelegate
                 },
                 onSuccess: { [weak self] _, dirPath in
                     DispatchQueue.main.async {
-                        if let rootVC = self?.window?.rootViewController as? CAPBridgeViewController {
-                            rootVC.setServerBasePath(path: dirPath)
+                        let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+                        WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: Date(timeIntervalSince1970: 0)) {
+                            DispatchQueue.main.async {
+                                if let rootVC = self?.window?.rootViewController as? CAPBridgeViewController {
+                                    rootVC.setServerBasePath(path: dirPath)
+                                }
+                            }
                         }
                     }
                 },
@@ -862,19 +878,40 @@ private final class OtaProgressDownloader: NSObject, URLSessionDataDelegate {
     }
 }
 
-// MARK: - iOS 零依赖 OTA 热更新器（BRP1 + RFC1951 raw deflate + CryptoKit SHA-256 + 防变砖回滚）
+// MARK: - iOS 零依赖 OTA 热更新器（BRP1 + RFC1951 raw deflate + CryptoKit SHA-256 + 相对路径持久化 + 防变砖回滚）
 private enum BimmerOtaUpdater {
-    static let builtNativeVersion = "1.9.2"
+    static let builtNativeVersion = "1.9.5"
     private static var activeDownloader: OtaProgressDownloader?
-    private static let keyActiveDir = "bimmer_ota_active_dir"
+    private static let keyActiveFolder = "bimmer_ota_active_folder"
+    private static let keyLegacyActiveDir = "bimmer_ota_active_dir"
     private static let keyActiveVer = "bimmer_ota_active_ver"
-    private static let keyPendingBoot = "bimmer_ota_pending_boot"
+    private static let keyActiveVerified = "bimmer_ota_active_verified"
+    private static let keyBootAttempts = "bimmer_ota_boot_attempts"
     private static let keyNativeVer = "bimmer_ota_native_ver"
+    private static let maxUnverifiedBootAttempts = 3
 
     private static var bundlesRoot: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return appSupport.appendingPathComponent("bimmer_ota_bundles", isDirectory: true)
+    }
+
+    private static func resolveActiveFolderName() -> String {
+        let ud = UserDefaults.standard
+        if let folder = ud.string(forKey: keyActiveFolder), !folder.isEmpty {
+            return folder
+        }
+        // 兼容迁移旧版绝对路径
+        if let legacyDir = ud.string(forKey: keyLegacyActiveDir), !legacyDir.isEmpty {
+            let folder = URL(fileURLWithPath: legacyDir).lastPathComponent
+            if !folder.isEmpty {
+                ud.set(folder, forKey: keyActiveFolder)
+                ud.removeObject(forKey: keyLegacyActiveDir)
+                ud.synchronize()
+                return folder
+            }
+        }
+        return ""
     }
 
     static func currentInfo() -> [String: Any] {
@@ -891,33 +928,50 @@ private enum BimmerOtaUpdater {
         let savedNative = ud.string(forKey: keyNativeVer) ?? ""
         if savedNative != builtNativeVersion {
             clearAllOta()
-            ud.set(builtNativeVersion, forKey: keyNativeVer)
             return nil
         }
 
-        if ud.bool(forKey: keyPendingBoot) {
+        let activeFolder = resolveActiveFolderName()
+        guard !activeFolder.isEmpty else {
+            return nil
+        }
+
+        let targetDir = bundlesRoot.appendingPathComponent(activeFolder, isDirectory: true)
+        let indexUrl = targetDir.appendingPathComponent("index.html")
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: indexUrl.path),
+              let size = attrs[.size] as? NSNumber, size.intValue > 64 else {
             clearAllOta()
             return nil
         }
 
-        if let activeDir = ud.string(forKey: keyActiveDir), !activeDir.isEmpty {
-            let indexUrl = URL(fileURLWithPath: activeDir, isDirectory: true).appendingPathComponent("index.html")
-            if let attrs = try? FileManager.default.attributesOfItem(atPath: indexUrl.path),
-               let size = attrs[.size] as? NSNumber, size.intValue > 64 {
-                ud.set(true, forKey: keyPendingBoot)
-                return activeDir
-            }
-            clearAllOta()
+        // 已通过健康确认的版本：永久直接启动，绝不再重置回滚标记
+        if ud.bool(forKey: keyActiveVerified) {
+            return targetDir.path
         }
-        return nil
+
+        // 尚未确认的新包：允许最多连续尝试 3 次，全部失败才安全回滚到内置底包
+        let attempts = ud.integer(forKey: keyBootAttempts)
+        if attempts >= maxUnverifiedBootAttempts {
+            clearAllOta()
+            return nil
+        }
+        ud.set(attempts + 1, forKey: keyBootAttempts)
+        ud.synchronize()
+        return targetDir.path
     }
 
     static func confirmReady() {
         let ud = UserDefaults.standard
-        ud.set(false, forKey: keyPendingBoot)
-        let activeDir = ud.string(forKey: keyActiveDir) ?? ""
+        let activeFolder = resolveActiveFolderName()
+        guard !activeFolder.isEmpty else { return }
+
+        ud.set(true, forKey: keyActiveVerified)
+        ud.set(0, forKey: keyBootAttempts)
+        ud.synchronize()
+
+        // 仅按目录名精确比对清理旧版本，彻底杜绝 /var 与 /private/var 路径差异误删当前版本！
         if let items = try? FileManager.default.contentsOfDirectory(at: bundlesRoot, includingPropertiesForKeys: nil) {
-            for item in items where item.path != activeDir {
+            for item in items where item.lastPathComponent != activeFolder {
                 try? FileManager.default.removeItem(at: item)
             }
         }
@@ -925,10 +979,13 @@ private enum BimmerOtaUpdater {
 
     static func clearAllOta() {
         let ud = UserDefaults.standard
-        ud.removeObject(forKey: keyActiveDir)
+        ud.removeObject(forKey: keyActiveFolder)
+        ud.removeObject(forKey: keyLegacyActiveDir)
         ud.removeObject(forKey: keyActiveVer)
-        ud.set(false, forKey: keyPendingBoot)
+        ud.set(false, forKey: keyActiveVerified)
+        ud.set(0, forKey: keyBootAttempts)
         ud.set(builtNativeVersion, forKey: keyNativeVer)
+        ud.synchronize()
         try? FileManager.default.removeItem(at: bundlesRoot)
     }
 
@@ -983,7 +1040,8 @@ private enum BimmerOtaUpdater {
 
                     let safeVer = targetVersion.replacingOccurrences(of: "[^a-zA-Z0-9._-]", with: "_", options: .regularExpression)
                     let stamp = Int64(Date().timeIntervalSince1970 * 1000)
-                    let targetDir = bundlesRoot.appendingPathComponent("\(safeVer)_\(stamp)", isDirectory: true)
+                    let folderName = "\(safeVer)_\(stamp)"
+                    let targetDir = bundlesRoot.appendingPathComponent(folderName, isDirectory: true)
                     let fm = FileManager.default
 
                     do {
@@ -1042,10 +1100,13 @@ private enum BimmerOtaUpdater {
 
                         onProgress("applying", 96)
                         let ud = UserDefaults.standard
-                        ud.set(targetDir.path, forKey: keyActiveDir)
+                        ud.set(folderName, forKey: keyActiveFolder)
+                        ud.removeObject(forKey: keyLegacyActiveDir)
                         ud.set(targetVersion, forKey: keyActiveVer)
-                        ud.set(true, forKey: keyPendingBoot)
+                        ud.set(false, forKey: keyActiveVerified)
+                        ud.set(0, forKey: keyBootAttempts)
                         ud.set(builtNativeVersion, forKey: keyNativeVer)
+                        ud.synchronize()
 
                         onProgress("done", 100)
                         onSuccess(targetVersion, targetDir.path)

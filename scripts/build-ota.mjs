@@ -64,13 +64,13 @@ fs.mkdirSync(otaDir, { recursive: true });
 fs.writeFileSync(path.join(otaDir, 'bundle.brp'), compressed);
 
 const manifest = {
-  version: String(pkg.version || '1.9.2'),
-  minNativeVersion: '1.9.2',
+  version: String(pkg.version || '1.9.5'),
+  minNativeVersion: '1.9.5',
   bundlePath: '/ota/bundle.brp',
   size: compressed.length,
   fileCount: files.length,
   sha256,
-  notes: '升级多通道自动容错热更新（支持多个国内镜像源 + 原生通道保底）',
+  notes: '彻底修复热更新重启后回退老版本问题（根治 iOS 路径误删与缓存劫持、首帧直启 OTA、同步落盘持久化）',
   builtAt: new Date().toISOString()
 };
 
