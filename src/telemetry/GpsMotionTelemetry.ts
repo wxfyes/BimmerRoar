@@ -283,7 +283,7 @@ export class GpsMotionTelemetry implements TelemetryProvider {
           if (err.code === err.PERMISSION_DENIED) {
             this.status = inAppName
               ? `${inAppName}内置浏览器屏蔽了网页定位！请点右上角「···」选「在浏览器中打开」即可 GPS 驾驶`
-              : '定位权限被拒绝：请点地址栏左侧权限图标允许「位置」，或换 Safari / Chrome 打开';
+              : '定位权限被拒绝：请点浏览器菜单「≡ → 网站权限」允许位置，或换 Chrome / 夸克 / Safari / 原生版打开';
           } else if (err.code === err.POSITION_UNAVAILABLE) {
             this.status = 'GPS 信号弱（请开出地库/移步室外）';
           } else {

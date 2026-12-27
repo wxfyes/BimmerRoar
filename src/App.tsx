@@ -392,7 +392,7 @@ export const App: React.FC = () => {
     if (getNativeIosBridge()) return;
     const warmUp = () => {
       const urls = [
-        '/worklets/engine-processor.js?v=14',
+        '/worklets/engine-processor.js?v=15',
         '/samples/pops/manifest.json',
         '/samples/tractor_195/manifest.json?v=5',
         '/samples/tractor_195/starter.wav',

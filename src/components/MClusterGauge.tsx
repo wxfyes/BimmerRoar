@@ -169,7 +169,9 @@ const CenterHeroTachGauge: React.FC<{
                   height="7"
                   rx="2.5"
                   fill={lit ? col : 'rgba(255,255,255,0.12)'}
-                  filter={lit ? 'url(#ambientGlow)' : undefined}
+                  stroke={lit ? col : 'none'}
+                  strokeWidth={lit ? '1.5' : undefined}
+                  strokeOpacity={lit ? '0.45' : undefined}
                 />
               );
             })}
@@ -537,7 +539,7 @@ export const MClusterGauge: React.FC<Props> = ({
                   stroke={lit ? '#00c2ff' : 'rgba(148,163,184,0.22)'}
                   strokeWidth={i % 3 === 0 ? 5 : 3}
                   strokeLinecap="round"
-                  filter={lit ? 'url(#cyanGlow)' : undefined}
+                  opacity={lit ? 0.96 : 1}
                 />
               );
             })}
@@ -854,7 +856,8 @@ export const MClusterGauge: React.FC<Props> = ({
               accent="#f59e0b"
             />
             {/* 中央航电姿态圆环 */}
-            <circle cx="600" cy="216" r="154" fill="rgba(4,16,28,0.75)" stroke="#38bdf8" strokeWidth="2.4" filter="url(#cyanGlow)" />
+            <circle cx="600" cy="216" r="158" fill="none" stroke="#38bdf8" strokeWidth="6" opacity="0.18" />
+            <circle cx="600" cy="216" r="154" fill="rgba(4,16,28,0.75)" stroke="#38bdf8" strokeWidth="2.4" />
             <SunburstRays cx={600} cy={216} r={150} count={36} />
             <g transform={`translate(0 ${(-pitchDeg * 2.2).toFixed(1)})`} stroke="#38bdf8" opacity="0.65">
               <line x1="510" y1="180" x2="555" y2="180" strokeWidth="2" />

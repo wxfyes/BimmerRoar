@@ -70,7 +70,7 @@ const manifest = {
   size: compressed.length,
   fileCount: files.length,
   sha256,
-  notes: '优化手机顶栏防左右晃动、精简界面，内置免重装 OTA 热更新通道',
+  notes: '深度优化安卓 Chrome 网页版音频流畅度（查表加速 + 大缓冲抗抖 + 去除 SVG 模糊黑洞），彻底告别一卡一卡',
   builtAt: new Date().toISOString()
 };
 

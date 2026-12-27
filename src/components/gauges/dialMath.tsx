@@ -92,19 +92,6 @@ export const SharedClusterDefs: React.FC<{ accent?: string }> = ({ accent = '#f5
       <rect width="4" height="4" fill="#121721" />
       <rect x="4" y="4" width="4" height="4" fill="#121721" />
     </pattern>
-    <filter id="needleGlow" x="-40%" y="-40%" width="180%" height="180%">
-      <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor="#ff3b30" floodOpacity="0.88" />
-    </filter>
-    <filter id="ambientGlow" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="5" result="blur" />
-      <feMerge>
-        <feMergeNode in="blur" />
-        <feMergeNode in="SourceGraphic" />
-      </feMerge>
-    </filter>
-    <filter id="cyanGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="0" stdDeviation="4.5" floodColor="#00c2ff" floodOpacity="0.72" />
-    </filter>
   </defs>
 );
 
@@ -157,9 +144,15 @@ export const AmbientCockpitShell: React.FC<{
             d="M 14 282 L 14 344 Q 14 378 52 378 L 288 378 Q 332 378 358 398 Q 374 410 412 410 L 788 410 Q 826 410 842 398 Q 868 378 912 378 L 1148 378 Q 1186 378 1186 344 L 1186 282"
             fill="none"
             stroke={accent}
+            strokeWidth="10"
+            opacity="0.14"
+          />
+          <path
+            d="M 14 282 L 14 344 Q 14 378 52 378 L 288 378 Q 332 378 358 398 Q 374 410 412 410 L 788 410 Q 826 410 842 398 Q 868 378 912 378 L 1148 378 Q 1186 378 1186 344 L 1186 282"
+            fill="none"
+            stroke={accent}
             strokeWidth="5"
-            opacity="0.32"
-            filter="url(#ambientGlow)"
+            opacity="0.34"
           />
           <path
             d="M 14 282 L 14 344 Q 14 378 52 378 L 288 378 Q 332 378 358 398 Q 374 410 412 410 L 788 410 Q 826 410 842 398 Q 868 378 912 378 L 1148 378 Q 1186 378 1186 344 L 1186 282"
@@ -193,9 +186,15 @@ export const AmbientCockpitShell: React.FC<{
             d="M 14 290 L 14 392 Q 14 422 50 422 L 1150 422 Q 1186 422 1186 392 L 1186 290"
             fill="none"
             stroke={accent}
+            strokeWidth="10"
+            opacity="0.14"
+          />
+          <path
+            d="M 14 290 L 14 392 Q 14 422 50 422 L 1150 422 Q 1186 422 1186 392 L 1186 290"
+            fill="none"
+            stroke={accent}
             strokeWidth="5"
-            opacity="0.3"
-            filter="url(#ambientGlow)"
+            opacity="0.32"
           />
           <path
             d="M 14 290 L 14 392 Q 14 422 50 422 L 1150 422 Q 1186 422 1186 392 L 1186 290"
@@ -352,7 +351,10 @@ export const MetallicBezel: React.FC<{
 }) => (
   <g>
     {glowColor && (
-      <circle cx={cx} cy={cy} r={r + 8} fill="none" stroke={glowColor} strokeWidth="7" opacity="0.52" filter="url(#ambientGlow)" />
+      <>
+        <circle cx={cx} cy={cy} r={r + 11} fill="none" stroke={glowColor} strokeWidth="9" opacity="0.16" />
+        <circle cx={cx} cy={cy} r={r + 8} fill="none" stroke={glowColor} strokeWidth="5" opacity="0.42" />
+      </>
     )}
     <circle cx={cx} cy={cy} r={r + 10} fill="#04060a" />
     <circle cx={cx} cy={cy} r={r + 7} fill="none" stroke={glowColor || ringFill} strokeWidth="3.5" />
@@ -466,10 +468,16 @@ export const RealNeedle: React.FC<{
       fill="rgba(0,0,0,0.72)"
       transform="translate(3 4)"
     />
+    {lit && (
+      <polygon
+        points={`${cx - 6.8},${cy + tail} ${cx + 6.8},${cy + tail} ${cx + 3.2},${cy - length} ${cx - 3.2},${cy - length}`}
+        fill={color}
+        opacity="0.28"
+      />
+    )}
     <polygon
       points={`${cx - 4.8},${cy + tail} ${cx + 4.8},${cy + tail} ${cx + 1.5},${cy - length} ${cx - 1.5},${cy - length}`}
       fill={color}
-      filter={lit ? 'url(#needleGlow)' : undefined}
     />
     <line
       x1={cx}

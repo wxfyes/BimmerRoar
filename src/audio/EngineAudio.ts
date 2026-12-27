@@ -757,9 +757,19 @@ export class EngineAudio {
     }
   }
 
+  private isMobileAudioHost(): boolean {
+    if (typeof navigator === 'undefined') return false;
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  }
+
+  private isAndroidBrowser(): boolean {
+    if (typeof navigator === 'undefined') return false;
+    return /Android/i.test(navigator.userAgent || '');
+  }
+
   private startCarPlayKeepAlive(): void {
-    // 原生 iOS App 严禁播放 HTML <audio> 标签（会导致 WebKit 强占独占媒体焦点、把汽水音乐直接顶停）
-    if (isNativeIosApp()) return;
+    // 原生 iOS App 严禁播放 HTML <audio>；安卓 Chrome 同时播静音 <audio> + WebAudio 会引发蓝牙混音抢焦点咔顿
+    if (isNativeIosApp() || this.isAndroidBrowser()) return;
     try {
       if (!this.keepAliveAudio) {
         const el = document.createElement('audio');
@@ -844,8 +854,9 @@ export class EngineAudio {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      // 网页端用 balanced 缓冲（抗手机/蓝牙车机主线程微抖动能力提升 3~4 倍，彻底告别一卡一卡欠载断音）
-      this.ctx = new AudioCtx({ latencyHint: 'balanced' });
+      // 移动端采用 playback 大缓冲（60~80ms 抗安卓 Chrome 与蓝牙 A2DP 线程抖动，彻底根治一卡一卡欠载断音！）
+      const hint: AudioContextLatencyCategory = this.isMobileAudioHost() ? 'playback' : 'balanced';
+      this.ctx = new AudioCtx({ latencyHint: hint });
       this.bindAudioRecovery(this.ctx);
       needBuild = true;
     }
@@ -973,9 +984,10 @@ export class EngineAudio {
     this.noiseBuffer = createNoiseBuffer(ctx, 2.5);
     this.pinkNoiseBuffer = createPinkNoiseBuffer(ctx, 3.0);
 
+    const mobileLite = this.isMobileAudioHost();
     if (ctx.audioWorklet) {
       try {
-        const workletUrl = isNativeIosApp() ? '/worklets/engine-processor.js' : '/worklets/engine-processor.js?v=14';
+        const workletUrl = isNativeIosApp() ? '/worklets/engine-processor.js' : '/worklets/engine-processor.js?v=15';
         await ctx.audioWorklet.addModule(workletUrl);
         this.workletNode = new AudioWorkletNode(ctx, 'engine-processor', {
           numberOfInputs: 0,
@@ -983,6 +995,7 @@ export class EngineAudio {
           outputChannelCount: [1],
           processorOptions: {
             cylinders: this.preset.cylinders,
+            mobileLite,
             ...this.preset.sound.pulse
           }
         });
@@ -1012,7 +1025,7 @@ export class EngineAudio {
     this.oscMix.connect(this.preGain);
 
     this.driveShaper = ctx.createWaveShaper();
-    this.driveShaper.oversample = '2x';
+    this.driveShaper.oversample = mobileLite ? 'none' : '2x';
     this.preGain.connect(this.driveShaper);
 
     this.onExhaust = ctx.createBiquadFilter();
@@ -1441,9 +1454,10 @@ export class EngineAudio {
       this.midScoopEQ.gain.value = (s.pulse.dieselKnock ?? 0) > 0.1 ? 1.5 : -2.8;
     }
 
-    // 按当前车型动态挂接/断开高耗能卷积混响节点，彻底消灭闲置通道后台白算 CPU（手机浏览器省电减卡 50%+！）
-    const needJetConvolver = p.kind === 'ev-jet';
-    const needCombConvolver = p.kind === 'combustion' && !p.samplePackId && (s.pulse.dieselKnock ?? 0) <= 0.1;
+    // 按当前车型动态挂接/断开高耗能卷积混响节点（移动端关闭重型实时长卷积，彻底省出音频线程算力防安卓 Chrome 卡顿！）
+    const mobileLite = this.isMobileAudioHost();
+    const needJetConvolver = !mobileLite && p.kind === 'ev-jet';
+    const needCombConvolver = !mobileLite && p.kind === 'combustion' && !p.samplePackId && (s.pulse.dieselKnock ?? 0) <= 0.1;
 
     if (this.harshCutLP && this.convolver) {
       if (needCombConvolver && !this.combConvolverConnected) {

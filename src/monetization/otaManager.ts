@@ -3,7 +3,7 @@
  */
 import { isNativeAppShell, resolveApiUrl } from './accessManager';
 
-export const APP_WEB_VERSION = '1.9.2';
+export const APP_WEB_VERSION = '1.9.3';
 
 export interface RemoteVersionInfo {
   webVersion: string;
