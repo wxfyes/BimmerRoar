@@ -21,6 +21,7 @@ export interface Env {
   FREE_CARS?: string; // 逗号分隔，如 'bmw-m4,bmw-i3-iconic,golf-gti'
   CONTACT_DOUYIN?: string; // 获取卡密与车友合作抖音号，默认 364457908
   APP_DOWNLOAD_URL?: string; // 预留原生 App 下载页链接（蓝奏云/123云盘）
+  OTA_BUNDLE_URL?: string; // 可选国内高速 OTA 镜像直链（如国内服务器/OSS/COS 的 bundle.brp）
   LATEST_NATIVE_VERSION?: string; // 原生底包最新版本号（改动 Java/Swift 时在后台更新）
   MIN_NATIVE_VERSION?: string; // 要求最低原生底包版本号
   UPDATE_NOTES?: string; // 可选云端热控更新说明
@@ -117,12 +118,19 @@ export default {
         }
       }
       const origin = url.origin;
+      const webVer = String(manifest.version || '1.9.3');
       const bundlePath = String(manifest.bundlePath || '/ota/bundle.brp');
+      const customOta = (env.OTA_BUNDLE_URL || '').trim();
+      const resolvedBundleUrl = customOta
+        ? `${customOta}${customOta.includes('?') ? '&' : '?'}v=${encodeURIComponent(webVer)}`
+        : bundlePath.startsWith('http')
+          ? bundlePath
+          : `${origin}${bundlePath}`;
       return jsonRes({
-        webVersion: String(manifest.version || '1.9.2'),
+        webVersion: webVer,
         minNativeVersion: env.MIN_NATIVE_VERSION || String(manifest.minNativeVersion || '1.9.2'),
         latestNativeVersion: env.LATEST_NATIVE_VERSION || String(manifest.minNativeVersion || '1.9.2'),
-        bundleUrl: bundlePath.startsWith('http') ? bundlePath : `${origin}${bundlePath}`,
+        bundleUrl: resolvedBundleUrl,
         size: Number(manifest.size || 0),
         sha256: String(manifest.sha256 || ''),
         notes: env.UPDATE_NOTES || String(manifest.notes || '最新声浪与体验优化'),
