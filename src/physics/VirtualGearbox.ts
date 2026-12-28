@@ -109,7 +109,7 @@ export class VirtualGearbox {
     const wheelRpm = (speedMs / WHEEL_CIRCUMFERENCE_M) * 60;
     const ratio = p.gearRatios[gearIdx] ?? 1;
     const firstGear = p.gearRatios[0] ?? 3.5;
-    const targetFirstKmh = p.id === 'bmw-i3-iconic' ? 42 : 34;
+    const targetFirstKmh = p.id === 'bmw-i3-iconic' ? 42 : 40;
     const wheelRpmAtTarget = (targetFirstKmh / 3.6 / WHEEL_CIRCUMFERENCE_M) * 60;
     const cityFirstFinal = Math.max(p.finalDrive, p.redlineRpm / Math.max(1, wheelRpmAtTarget * firstGear));
     const maxGear = Math.max(1, p.gearRatios.length - 1);
@@ -191,12 +191,10 @@ export class VirtualGearbox {
       overrun = speedMs > 0.6;
     } else {
       const cornerMul = isCornering ? 0.8 : 1.0;
-      // 按宝马 i3 (5.6s 破百高扭矩电车) 重新标定轻/中/重电门比例：
-      // 轻油门 (1~3.5 码/秒, 0.3~1.0 m/s²) -> 18%~36%；
-      // 中油门 (4~7.5 码/秒, 1.1~2.1 m/s²) -> 40%~68%；
-      // 重油门/地板油 (8.5~18 码/秒, 2.3~3.6+ m/s²) -> 74%~100%
+      // 1 档起步段适度柔和油门斜率，避免电车轻中脚起步直接顶到 90% 地板油发炸，深踩地板油依然满额爆发！
+      const firstGearSoft = this.gear === 0 && speedKmh < 28 ? 0.84 : 1.0;
       targetLoad = clamp(
-        (0.12 + 0.21 * Math.pow(Math.max(0, accel), 1.06) * (0.62 + 0.76 * settings.intensity)) * cornerMul,
+        (0.12 + 0.21 * Math.pow(Math.max(0, accel), 1.06) * (0.62 + 0.76 * settings.intensity) * firstGearSoft) * cornerMul,
         0.07,
         1
       );
@@ -411,7 +409,8 @@ export class VirtualGearbox {
         }
       } else if (this.gear > 0) {
         const nextLowRpm = this.wheelRpmToEngineRpm(speedMs, this.gear - 1);
-        const blockFirstGearDrop = !isTractor && this.gear === 1 && speedKmh > 15 && rawGearRpm > p.idleRpm * 1.5;
+        // 滑行减速 2→1 档保护提高到 10.5 km/h 以下才退入 1 档，彻底消除 14 码提前降 1 档顶高转干嚎！
+        const blockFirstGearDrop = !isTractor && this.gear === 1 && speedKmh > 10.5 && rawGearRpm > p.idleRpm * 1.4;
 
         const isBrakeDown = overrun && accel <= -1.5;
         const coastDownLimit =
@@ -440,6 +439,7 @@ export class VirtualGearbox {
             const allowBlip =
               !isSmoothEv &&
               !isTractor &&
+              this.gear >= 1 && // 仅降入 2 档及以上才做高转补油，2→1 降入 1 档保持柔顺，告别路口减速炸一声！
               this.mode !== 'eco' &&
               !isCruisingLowLoad &&
               ((overrun && accel <= -1.0) || (!overrun && this.load > 0.36));
@@ -478,9 +478,9 @@ export class VirtualGearbox {
         const slipFade = Math.pow(Math.max(0, 1 - speedMs / 4.5), 1.2);
         targetRpm = Math.max(targetRpm, p.idleRpm + wheelRpm * 0.55 + this.load * 220 * slipFade);
       }
-    } else if (!isSmoothEv && !overrun && this.gear === 0 && speedMs < 5.0 && this.load > 0.08) {
-      const slipFade = Math.pow(Math.max(0, 1 - speedMs / 5.0), 1.35);
-      const launchRpm = p.idleRpm + wheelRpm * 0.72 + this.load * 1150 * slipFade;
+    } else if (!isSmoothEv && !overrun && this.gear === 0 && speedMs < 6.0 && this.load > 0.08) {
+      const slipFade = Math.pow(Math.max(0, 1 - speedMs / 6.0), 1.45);
+      const launchRpm = p.idleRpm + wheelRpm * 0.82 + this.load * 920 * slipFade;
       targetRpm = Math.max(targetRpm, launchRpm);
     }
 

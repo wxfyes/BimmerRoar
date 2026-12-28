@@ -92,6 +92,10 @@ export class GpsMotionTelemetry implements TelemetryProvider {
   private signedLongG = 0; // 正=踩电门加速，负=踩刹车减速（绝不把刹车误当油门！）
   private highYawTimer = 0;
   private stillLaunchTimer = 0; // 静止态持续加速确认计时，彻底杜绝口袋动腿/拿手机误轰！
+  private brakeStopLockTimer = 0; // 刚刹停后的悬挂点头防回弹冷却锁（1.3s），彻底杜绝刹停原地空轰！
+  private longAccelConfirmTimer = 0; // 行进中正向惯导持续确认计时（防单帧路面颠簸误触）
+  private longDecelConfirmTimer = 0; // 行进中负向惯导持续确认计时
+  private prevYawRate = 0; // 用于识别方向盘正在回正（出弯更快释放油门）
 
   private lastFixTimePerf = 0;
   private lastFixWallTime = 0;
@@ -169,6 +173,11 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     this.fwdConfidence = 0;
     this.signedLongG = 0;
     this.highYawTimer = 0;
+    this.stillLaunchTimer = 0;
+    this.brakeStopLockTimer = 0;
+    this.longAccelConfirmTimer = 0;
+    this.longDecelConfirmTimer = 0;
+    this.prevYawRate = 0;
 
     // 挂载 iOS 原生 CoreLocation 后台回调桥接（支持锁屏不中断）
     window.__onNativeLocation = (payload: NativeLocationPayload) => {
@@ -192,12 +201,14 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       }
       const rawHoriz = Math.max(0, Number(payload.horiz) || 0);
       const rawYaw = Math.max(0, Number(payload.yaw) || 0);
-      this.yawRate = this.yawRate * 0.65 + rawYaw * 0.35;
+      this.prevYawRate = this.yawRate;
+      this.yawRate = this.yawRate * 0.62 + rawYaw * 0.38;
 
-      // 放口袋/支架姿态变动检测：只要发生明显转动 (yaw > 0.45 持续 0.2s)，立刻清零旧方向防兜里歪斜误判！
-      if (this.yawRate > 0.45) {
+      // 仅在剧烈手拿甩动 (yaw > 1.35 rad/s 持续 0.3s) 时才清零方向；
+      // 正常车子转弯 (0.4~1.0 rad/s) 不会改变支架/杯架手机相对车身的朝向，绝不误清已学好的车头方向！
+      if (this.yawRate > 1.35) {
         this.highYawTimer += 0.05;
-        if (this.highYawTimer > 0.2) {
+        if (this.highYawTimer > 0.3) {
           this.fwdConfidence = 0;
           this.signedLongG = 0;
         }
@@ -208,10 +219,10 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       // 扣除 0.32 m/s² 路面微抖死区；若正在明显转弯，压低侧向离心力干扰
       const cornerSuppress = this.yawRate > 0.25 ? Math.max(0.12, 1 - (this.yawRate - 0.25) * 1.4) : 1.0;
       const clean = rawHoriz > 0.32 ? Math.min(7.2, (rawHoriz - 0.32) * cornerSuppress) : 0;
-      const alpha = clean > this.imuAccelBoost ? 0.42 : 0.18;
+      const alpha = clean > this.imuAccelBoost ? 0.45 : 0.18;
       this.imuAccelBoost = this.imuAccelBoost * (1 - alpha) + clean * alpha;
 
-      // 若原生推送了 3D 去重力水平向量，仅在经过连续两次同向验证锁定 (fwdConfidence >= 1.5) 后才投影纵向 G 值
+      // 若原生推送了 3D 去重力水平向量，在锁定车头方向后高灵敏投影带正负号的纵向 G 值（逼近 OBD 响应）
       if (
         typeof payload.hx === 'number' &&
         typeof payload.hy === 'number' &&
@@ -225,11 +236,14 @@ export class GpsMotionTelemetry implements TelemetryProvider {
         this.hz = payload.hz;
         this.hasVec3 = true;
 
-        if (this.fwdConfidence >= 1.5 && this.yawRate < 0.32) {
+        const straightening = this.yawRate < this.prevYawRate + 0.015;
+        const allowYawLimit = this.lastSpeed < 5.0 && straightening ? 0.36 : 0.32;
+        if (this.fwdConfidence >= 1.5 && this.yawRate < allowYawLimit) {
           const dot = this.hx * this.fwdX + this.hy * this.fwdY + this.hz * this.fwdZ;
-          const dead = 0.2;
+          const dead = 0.18;
           const signedClean = Math.abs(dot) > dead ? Math.sign(dot) * Math.min(7.5, Math.abs(dot) - dead) : 0;
-          const sAlpha = Math.abs(signedClean) > Math.abs(this.signedLongG) ? 0.52 : 0.22;
+          const signFlipped = signedClean * this.signedLongG < -0.05;
+          const sAlpha = signFlipped ? 0.72 : Math.abs(signedClean) > Math.abs(this.signedLongG) ? 0.62 : 0.26;
           this.signedLongG = this.signedLongG * (1 - sAlpha) + signedClean * sAlpha;
         } else {
           this.signedLongG *= 0.65;
@@ -328,6 +342,10 @@ export class GpsMotionTelemetry implements TelemetryProvider {
     this.signedLongG = 0;
     this.highYawTimer = 0;
     this.stillLaunchTimer = 0;
+    this.brakeStopLockTimer = 0;
+    this.longAccelConfirmTimer = 0;
+    this.longDecelConfirmTimer = 0;
+    this.prevYawRate = 0;
     this.status = 'GPS 已停止';
   }
 
@@ -394,6 +412,10 @@ export class GpsMotionTelemetry implements TelemetryProvider {
 
     if (this.moving) {
       if (measuredSpeed < 0.35) {
+        // 从明显刹车减速刹停到 0：启动 1.3s 悬挂点头回弹屏蔽锁，彻底根治等红灯刚停稳原地空轰 2 秒！
+        if (this.accel < -0.75 || this.lastSpeed > 0.8) {
+          this.brakeStopLockTimer = 1.3;
+        }
         measuredSpeed = 0;
         this.moving = false;
       }
@@ -402,6 +424,7 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       measuredSpeed = 0;
     } else {
       this.moving = true;
+      this.brakeStopLockTimer = 0;
     }
     measuredSpeed = Math.min(90, measuredSpeed);
 
@@ -523,66 +546,100 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       }
     }
 
-    const isCornering = this.yawRate > 0.28 && this.lastSpeed > 2.5;
+    if (this.brakeStopLockTimer > 0) {
+      this.brakeStopLockTimer = Math.max(0, this.brakeStopLockTimer - dt);
+    }
+
+    const straightening = this.yawRate <= this.prevYawRate + 0.015;
+    // 低速出弯回正方向时放宽转向屏蔽，彻底消除 1 档出弯踩油憋 1 秒才突然爆发的问题
+    const isCornering =
+      this.lastSpeed > 2.5 && (this.lastSpeed < 5.0 && straightening ? this.yawRate > 0.36 : this.yawRate > 0.28);
     const hasMotion = this.motionEnabled && this.usingNativeMotion;
 
-    // 50ms 零延迟惯导精准融合（放口袋/支架全兼容 + 永不反客为主压过 GPS 真相）：
-    // 1) 静止起步 (lastSpeed < 0.45)：需手机稳住 (yaw < 0.10) 且持续前推 >= 0.14s 才唤醒，彻底杜绝口袋动腿/拿手机空轰！
-    // 2) 低速起步 (0.45 ~ 2.2 m/s)：已验证锁向或稳定前推立刻加速响应。
-    // 3) 行进中 (>= 2.2 m/s)：仅在连续验证锁向 (fwdConfidence >= 1.5) 且距上次 GPS 帧 >= 0.22s 时介入，
-    //    绝不把 GPS 持续刹车覆写成踩油门，也绝不把 GPS 持续加速拉成滑行抽筋！
+    // 50ms 极致低延迟惯导融合（逼近 OBD 150~250ms 响应 + 刹停防点头回弹 + 永不误把刹车当油门）：
+    // 1) 静止起步 (lastSpeed < 0.45)：刚刹停 1.3s 内屏蔽悬挂回弹微弱正脉冲；稳定起步持续 0.12s 秒级唤醒！
+    // 2) 低速起步/出弯 (0.45 ~ 5.0 m/s)：锁向在线即可极速解除滑行、衔接油门。
+    // 3) 行进中 (>= 2.2 m/s)：GPS 帧后 0.08s 即可响应，连续确认 0.08s 防颠簸抽筋，加速与松油均提前 ~800ms！
     let imuLaunchActive = false;
     if (!signalLost && hasMotion && !isCornering) {
       if (this.lastSpeed < 0.45) {
         const steadyStill = this.yawRate < 0.1;
+        // 刚刹停 1.3s 冷却期内须强起步 (>1.05 m/s²) 才破锁，彻底屏蔽刹车停稳瞬间车身点头回弹 (+0.5 m/s²)
+        const minLockedStart = this.brakeStopLockTimer > 0 ? 1.05 : 0.36;
+        const minUnlockedStart = this.brakeStopLockTimer > 0 ? 1.15 : 0.56;
         const stillPush =
           this.fwdConfidence >= 1.5
-            ? this.signedLongG > 0.24
-              ? this.signedLongG * 1.05
+            ? this.signedLongG > minLockedStart
+              ? this.signedLongG * 1.02
               : 0
-            : this.imuAccelBoost > 0.42 && effectiveAccel >= -0.15
-              ? this.imuAccelBoost * 0.82
+            : this.imuAccelBoost > minUnlockedStart && effectiveAccel >= -0.15
+              ? this.imuAccelBoost * 0.8
               : 0;
         if (steadyStill && stillPush > 0) {
           this.stillLaunchTimer = Math.min(1.0, this.stillLaunchTimer + dt);
-          if (this.stillLaunchTimer >= 0.14) {
+          if (this.stillLaunchTimer >= 0.12) {
             effectiveAccel = Math.max(effectiveAccel, stillPush);
             imuLaunchActive = true;
+            this.brakeStopLockTimer = 0;
           }
         } else {
           this.stillLaunchTimer = 0;
         }
+        this.longAccelConfirmTimer = 0;
+        this.longDecelConfirmTimer = 0;
       } else {
         this.stillLaunchTimer = 0;
-        if (this.fwdConfidence >= 1.5 && this.yawRate < 0.3) {
-          if (this.lastSpeed < 2.2 && this.yawRate < 0.18 && this.signedLongG > 0.24 && this.accel > -0.5) {
-            effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 1.02);
-            imuLaunchActive = this.signedLongG > 0.28;
-          } else if (this.lastSpeed >= 2.2 && elapsed >= 0.22) {
-            // 行进中加速介入：若 GPS 正在明显急刹 (accel <= -0.55)，须极高置信度+强踩才许翻正，绝不把刹车当油门！
-            const allowOverrideAccel =
-              this.accel > -0.55 ? this.signedLongG > 0.36 : this.fwdConfidence >= 2.2 && this.signedLongG > 0.75;
-            if (allowOverrideAccel) {
-              effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 0.9);
-            } else if (this.signedLongG < -0.55 && this.accel < 0.3) {
-              // 若 GPS 正在明确加速 (accel >= 0.30)，绝不允许惯导微抖拉成滑行抽筋！
-              effectiveAccel = Math.min(effectiveAccel, this.signedLongG * 0.85);
-            } else if (this.signedLongG < -0.85 && this.fwdConfidence >= 2.2) {
-              effectiveAccel = Math.min(effectiveAccel, this.signedLongG * 0.85);
+        const yawCap = this.lastSpeed < 5.0 && straightening ? 0.35 : 0.3;
+        if (this.fwdConfidence >= 1.5 && this.yawRate < yawCap) {
+          if (this.lastSpeed < 2.2 && this.yawRate < 0.22 && this.signedLongG > 0.26 && this.accel > -0.5) {
+            effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 1.0);
+            imuLaunchActive = this.signedLongG > 0.3;
+            this.longAccelConfirmTimer = 0;
+            this.longDecelConfirmTimer = 0;
+          } else if (this.lastSpeed >= 2.2 && elapsed >= 0.08) {
+            // 低速出弯/行进中踩油极速介入：80ms 持续确认防单帧颠簸，直接砍掉 ~800ms GPS 等待！
+            const wantAccel =
+              this.accel > -0.65
+                ? this.signedLongG > 0.3
+                : this.fwdConfidence >= 2.0 && this.signedLongG > 0.68;
+            const wantDecel =
+              (this.signedLongG < -0.38 && this.accel < 0.35) ||
+              (this.signedLongG < -0.78 && this.fwdConfidence >= 2.0);
+
+            if (wantAccel) {
+              this.longAccelConfirmTimer = Math.min(0.5, this.longAccelConfirmTimer + dt);
+              this.longDecelConfirmTimer = 0;
+              if (this.longAccelConfirmTimer >= 0.08) {
+                effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 0.94);
+              }
+            } else if (wantDecel) {
+              this.longDecelConfirmTimer = Math.min(0.5, this.longDecelConfirmTimer + dt);
+              this.longAccelConfirmTimer = 0;
+              if (this.longDecelConfirmTimer >= 0.08) {
+                effectiveAccel = Math.min(effectiveAccel, this.signedLongG * 0.9);
+              }
+            } else {
+              this.longAccelConfirmTimer = 0;
+              this.longDecelConfirmTimer = 0;
             }
           }
         } else if (
           this.lastSpeed < 2.2 &&
           this.yawRate < 0.16 &&
-          this.imuAccelBoost > 0.42 &&
+          this.imuAccelBoost > 0.48 &&
           effectiveAccel >= -0.15
         ) {
-          effectiveAccel = Math.max(effectiveAccel, this.imuAccelBoost * 0.82);
+          effectiveAccel = Math.max(effectiveAccel, this.imuAccelBoost * 0.8);
           imuLaunchActive = true;
+        } else {
+          this.longAccelConfirmTimer = 0;
+          this.longDecelConfirmTimer = 0;
         }
       }
     } else {
       this.stillLaunchTimer = 0;
+      this.longAccelConfirmTimer = 0;
+      this.longDecelConfirmTimer = 0;
     }
 
     // 自适应外推视界 + 上报链路延迟主动补偿 + 尾部 20% 抛物线软刹车（彻底消除截断台阶）

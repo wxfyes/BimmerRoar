@@ -1960,7 +1960,8 @@ export class EngineAudio {
     const cls = SOUND_CLASS_PROFILES[p.soundClass] ?? SOUND_CLASS_PROFILES['turbo-perf'];
     const isBraking = driveState === 'brake';
     const isLaunch = driveState === 'launch';
-    const launchBoost = isLaunch ? 1.05 : 1.0;
+    // 起步 1 档柔和控幅，与 2/3 档音量平顺对齐，彻底告别 1 档高转过冲发炸、升 2 档断崖变小
+    const launchBoost = isLaunch ? 0.92 : 1.0;
     const brakeAtten = isBraking ? 0.94 : 1.0;
 
     // 智能三段油门排气阀（冷启动着火瞬间阀门强制 100% 全开轰鸣！）：

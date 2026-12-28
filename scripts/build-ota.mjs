@@ -64,13 +64,13 @@ fs.mkdirSync(otaDir, { recursive: true });
 fs.writeFileSync(path.join(otaDir, 'bundle.brp'), compressed);
 
 const manifest = {
-  version: String(pkg.version || '1.9.5'),
+  version: String(pkg.version || '1.9.6'),
   minNativeVersion: '1.9.5',
   bundlePath: '/ota/bundle.brp',
   size: compressed.length,
   fileCount: files.length,
   sha256,
-  notes: '彻底修复热更新重启后回退老版本问题（根治 iOS 路径误删与缓存劫持、首帧直启 OTA、同步落盘持久化）',
+  notes: '精调 M1 档起步线性齿比与音量平衡、消除刹停点头假轰与 2→1 突兀补油，并极限压低 GPS 惯导融合响应延迟（过弯不丢锁向，逼近 OBD 体感）',
   builtAt: new Date().toISOString()
 };
 
