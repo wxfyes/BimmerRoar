@@ -124,6 +124,8 @@ export interface AudioSettings {
   speedCalib: number; // -0.1 ~ +0.1
   autoStartOnCarPlay: boolean; // 连上 CarPlay 自动点火驾驶，断开自动熄火
   stereoWidth?: boolean; // 320Hz 以上座舱立体声微宽化（低频保持单声道）
+  carZeroTo100Sec?: number; // 本车真实 0-100 km/h 加速秒数（2.5~14.0s，默认 5.6s 适配宝马 i3）
+  adaptiveThrottleLearn?: boolean; // 开启日常行车静默自学习油门深浅映射
 }
 
 export interface TelemetrySample {
@@ -140,6 +142,10 @@ export interface TelemetrySample {
   yawRate?: number; // rad/s，原生陀螺仪水平转向角速度
   isCornering?: boolean; // 是否处于明显转弯状态
   signalLost?: boolean; // 隧道/地库 GPS 信号丢失
+  fwdConfidence?: number; // 原生 3D 惯导车头方向锁向置信度 (0~3)
+  lastFixAgeMs?: number; // 距上一帧 GPS 到达耗时 (ms)
+  usingNativeGps?: boolean;
+  usingNativeMotion?: boolean;
 }
 
 export interface GearboxSnapshot {
@@ -155,6 +161,7 @@ export interface GearboxSnapshot {
   bovTrigger: number;
   shiftRange: [number, number];
   driveState?: DriveState;
+  maxAccelRef?: number; // 当前车速下本车满油门参考加速度 (m/s²)
 }
 
 export interface TelemetryProvider {

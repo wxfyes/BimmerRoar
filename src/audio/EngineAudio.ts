@@ -1964,25 +1964,46 @@ export class EngineAudio {
     const launchBoost = isLaunch ? 0.92 : 1.0;
     const brakeAtten = isBraking ? 0.94 : 1.0;
 
-    // 智能三段油门排气阀（冷启动着火瞬间阀门强制 100% 全开轰鸣！）：
+    // 智能油门深浅主动排气阀：
+    // 1. 彻底修复松油滑行 (overrun) 强制 1.0 全开导致“松油比加油还响”的音量倒挂！
+    // 2. 拉开轻踩与大油门的阀门跨度（0.64 -> 1.20）：缓踩低沉克制、码表快攀深踩时轰然全开咆哮！
     const isColdStartFlare = this.starterCrankTimer <= 0 && this.starterFlareTimer > 0;
     const coldStartFade = isColdStartFlare
       ? Math.max(0, Math.min(1, this.starterFlareTimer / Math.max(0.2, this.starterDuration)))
       : 0;
-    const throttleEffort = Math.max(0, Math.min(1, (loadInput - 0.16) / 0.84));
-    const valveCurve = Math.pow(throttleEffort, 1.35);
+    const throttleEffort = Math.max(0, Math.min(1, (loadInput - 0.12) / 0.88));
+    const valveCurve = Math.pow(throttleEffort, 1.25);
     const activeValveVol =
-      overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic'
+      p.id === 'bmw-i3-iconic'
         ? 1.0
-        : isColdStartFlare
-          ? Math.max(0.82 + 0.36 * valveCurve, 0.88 + 0.32 * Math.pow(coldStartFade, 0.6))
-          : 0.82 + 0.36 * valveCurve;
+        : overrun
+          ? driveMode === 'track'
+            ? 0.82
+            : 0.72
+          : isColdStartFlare
+            ? Math.max(0.64 + 0.56 * valveCurve, 0.88 + 0.32 * Math.pow(coldStartFade, 0.6))
+            : driveMode === 'track'
+              ? 0.82 + 0.42 * valveCurve
+              : 0.64 + 0.56 * valveCurve;
     const activeValveCut =
-      overrun || driveMode === 'track' || p.id === 'bmw-i3-iconic'
+      p.id === 'bmw-i3-iconic'
         ? 1.0
-        : isColdStartFlare
-          ? Math.max(0.84 + 0.28 * valveCurve, 0.94 + 0.28 * Math.pow(coldStartFade, 0.6))
-          : 0.84 + 0.28 * valveCurve;
+        : overrun
+          ? 0.86
+          : isColdStartFlare
+            ? Math.max(0.76 + 0.38 * valveCurve, 0.94 + 0.28 * Math.pow(coldStartFade, 0.6))
+            : driveMode === 'track'
+              ? 0.88 + 0.28 * valveCurve
+              : 0.76 + 0.38 * valveCurve;
+
+    // 低速慢行温柔包络（彻底填平 2~18 km/h 音量真空带，盯在 9 码慢挪/慢滑不再轰隆吵耳；大脚弹射 load>0.55 自动全额放开！）
+    const lowSpeedNorm = Math.max(0, Math.min(1, (speedKmh - 2.0) / 16.0));
+    const lowSpeedPushRelease = overrun ? 0 : Math.max(0, Math.min(1, (loadInput - 0.32) / 0.42));
+    const lowSpeedBaseTame = overrun ? 0.68 + 0.32 * lowSpeedNorm : 0.72 + 0.28 * lowSpeedNorm;
+    const lowSpeedTame =
+      isColdStartFlare || speedKmh >= 18 || p.id === 'bmw-i3-iconic'
+        ? 1.0
+        : lowSpeedBaseTame + (1 - lowSpeedBaseTame) * lowSpeedPushRelease;
 
     // 四个驾驶模式的真实听感标定（真·主动排气彻底关阀：定速稳住音量直降 -20dB 接近怠速极轻背景声，踩油 0.05s 秒开阀爆发）
     const modeSpec =
@@ -2053,12 +2074,9 @@ export class EngineAudio {
     // 松油最初 0.34s 的节气门关闭“呼—沉”泄压感（先微抬呼气再深沉跌落）
     const liftOffWave = this.liftOffTimer > 0 ? Math.sin((this.liftOffTimer / 0.34) * Math.PI) : 0;
 
-    // 全速域智能定速巡航检测（滞回抗抖 + 丝滑渐进开阀）：
-    // 1) 进入定速门槛 loadInput < 0.19；一旦已处于定速静音 (cruiseCalm > 0.25)，
-    //    GPS 微抖 +0.5 km/h (load 20%~25%) 绝不炸开阀门，需真正轻踩 >= 26% 才开阀！
-    // 2) 开阀不再用暴力 0.04s 开关：轻踩 0.22s 线性渐响不吓人，深踩超车 (>45%) 0.09s 凌厉爆发，转滑行 0.45s 柔和过渡！
+    // 全速域智能定速巡航检测（扩展至 6 km/h 起，堵车盯在 9 码匀速跟车也能自然收音！）
     const cruiseExitThreshold = this.cruiseCalm > 0.25 ? 0.26 : 0.19;
-    const isSteadyCruise = speedKmh >= 18 && !overrun && loadInput < cruiseExitThreshold;
+    const isSteadyCruise = speedKmh >= 6 && !overrun && loadInput < cruiseExitThreshold;
     if (isSteadyCruise) {
       this.cruiseTimer += dt;
     } else {
@@ -2535,10 +2553,10 @@ export class EngineAudio {
     // 彻底修复旧版三重衰减把怠速压成蚊子哼的 Bug：原地怠速保留 92% 清晰饱满存在感，每台车怠速清清楚楚各具特色又不吵耳！
     const idleLevelMul = isDieselTractor ? 1 - this.idleCalm * 0.14 : 1 - this.idleCalm * 0.08;
     const idleCutMul = isDieselTractor ? 1 - this.idleCalm * 0.08 : isExoticHighIdle || isBoxerIdle ? 1 - this.idleCalm * 0.06 : 1 - this.idleCalm * 0.12;
-    // 真车松油后自然柔和回落约 -3.5 dB（不再用旧版 coastMakeup 反向撑大，同时绝不把低通砍死成电子正弦滑音！）
+    // 真车松油后自然柔和回落约 -4 ~ -6 dB（同转速下永远低于加油音量，绝不再出现松油反而变响的倒挂！）
     const coastLevelMul = Math.max(
-      0.62,
-      (1 - this.coastCalm * (0.28 - 0.1 * rpmNorm)) * (1 + flutterSignal * 0.25) * (1 - liftOffWave * 0.04)
+      0.52,
+      (1 - this.coastCalm * (0.38 - 0.1 * rpmNorm)) * (1 + flutterSignal * 0.25) * (1 - liftOffWave * 0.04)
     );
     const coastCutMul = Math.max(
       0.78,
@@ -2557,6 +2575,7 @@ export class EngineAudio {
       : modeSpec.vol *
         cls.volScale *
         launchBoost *
+        lowSpeedTame *
         brakeAtten *
         activeValveVol *
         coastMakeup *

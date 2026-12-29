@@ -596,31 +596,35 @@ export class GpsMotionTelemetry implements TelemetryProvider {
             imuLaunchActive = this.signedLongG > 0.3;
             this.longAccelConfirmTimer = 0;
             this.longDecelConfirmTimer = 0;
-          } else if (this.lastSpeed >= 2.2 && elapsed >= 0.08) {
-            // 低速出弯/行进中踩油极速介入：80ms 持续确认防单帧颠簸，直接砍掉 ~800ms GPS 等待！
-            const wantAccel =
-              this.accel > -0.65
-                ? this.signedLongG > 0.3
-                : this.fwdConfidence >= 2.0 && this.signedLongG > 0.68;
-            const wantDecel =
-              (this.signedLongG < -0.38 && this.accel < 0.35) ||
-              (this.signedLongG < -0.78 && this.fwdConfidence >= 2.0);
+          } else if (this.lastSpeed >= 2.2) {
+            // 若惯导刚已确认主导当前加/减速，新 GPS 帧到达瞬间不再强行把惯导踢下线 80ms，彻底杜绝滞后老 GPS 把刚切入的滑行/加速打回原地抽搐！
+            const imuAlreadyHolding =
+              this.longAccelConfirmTimer >= 0.08 || this.longDecelConfirmTimer >= 0.08;
+            if (elapsed >= 0.08 || imuAlreadyHolding) {
+              const wantAccel =
+                this.accel > -0.65
+                  ? this.signedLongG > 0.3
+                  : this.fwdConfidence >= 2.0 && this.signedLongG > 0.68;
+              const wantDecel =
+                (this.signedLongG < -0.38 && this.accel < 0.35) ||
+                (this.signedLongG < -0.78 && this.fwdConfidence >= 2.0);
 
-            if (wantAccel) {
-              this.longAccelConfirmTimer = Math.min(0.5, this.longAccelConfirmTimer + dt);
-              this.longDecelConfirmTimer = 0;
-              if (this.longAccelConfirmTimer >= 0.08) {
-                effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 0.94);
+              if (wantAccel) {
+                this.longAccelConfirmTimer = Math.min(0.5, this.longAccelConfirmTimer + dt);
+                this.longDecelConfirmTimer = 0;
+                if (this.longAccelConfirmTimer >= 0.08) {
+                  effectiveAccel = Math.max(effectiveAccel, this.signedLongG * 0.94);
+                }
+              } else if (wantDecel) {
+                this.longDecelConfirmTimer = Math.min(0.5, this.longDecelConfirmTimer + dt);
+                this.longAccelConfirmTimer = 0;
+                if (this.longDecelConfirmTimer >= 0.08) {
+                  effectiveAccel = Math.min(effectiveAccel, this.signedLongG * 0.9);
+                }
+              } else {
+                this.longAccelConfirmTimer = 0;
+                this.longDecelConfirmTimer = 0;
               }
-            } else if (wantDecel) {
-              this.longDecelConfirmTimer = Math.min(0.5, this.longDecelConfirmTimer + dt);
-              this.longAccelConfirmTimer = 0;
-              if (this.longDecelConfirmTimer >= 0.08) {
-                effectiveAccel = Math.min(effectiveAccel, this.signedLongG * 0.9);
-              }
-            } else {
-              this.longAccelConfirmTimer = 0;
-              this.longDecelConfirmTimer = 0;
             }
           }
         } else if (
@@ -695,7 +699,11 @@ export class GpsMotionTelemetry implements TelemetryProvider {
       gpsHz: this.gpsHz,
       yawRate: this.yawRate,
       isCornering,
-      signalLost
+      signalLost,
+      fwdConfidence: this.fwdConfidence,
+      lastFixAgeMs: this.lastFixTimePerf > 0 ? Math.round(elapsed * 1000) : undefined,
+      usingNativeGps: this.usingNativeGps,
+      usingNativeMotion: this.usingNativeMotion
     };
   }
 

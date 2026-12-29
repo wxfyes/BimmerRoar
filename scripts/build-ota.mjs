@@ -64,13 +64,13 @@ fs.mkdirSync(otaDir, { recursive: true });
 fs.writeFileSync(path.join(otaDir, 'bundle.brp'), compressed);
 
 const manifest = {
-  version: String(pkg.version || '1.9.6'),
+  version: String(pkg.version || '1.9.7'),
   minNativeVersion: '1.9.5',
   bundlePath: '/ota/bundle.brp',
   size: compressed.length,
   fileCount: files.length,
   sha256,
-  notes: '精调 M1 档起步线性齿比与音量平衡、消除刹停点头假轰与 2→1 突兀补油，并极限压低 GPS 惯导融合响应延迟（过弯不丢锁向，逼近 OBD 体感）',
+  notes: '新增本车0-100动力标定与油门深浅自学习（缓踩低沉、深踩咆哮）、彻底解决9码低速过响与松油音量倒挂抽搐，并新增直连黑匣子的GPS与声浪实时诊断面板',
   builtAt: new Date().toISOString()
 };
 

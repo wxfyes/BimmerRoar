@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Bluetooth,
   Crown,
   Download,
@@ -53,6 +54,7 @@ import {
   type UpdateCheckResult
 } from './monetization/otaManager';
 import { VirtualGearbox } from './physics/VirtualGearbox';
+import { nominalPeakAccelFromZeroTo100, type ThrottleLearnProfile } from './physics/ThrottleLearner';
 import { CAR_PRESETS } from './presets/cars';
 import { BleObdTelemetry } from './telemetry/BleObdTelemetry';
 import { DEFAULT_PEDAL_CONFIG, DemoTelemetry, type PedalConfig } from './telemetry/DemoTelemetry';
@@ -98,7 +100,9 @@ const DEFAULT_SETTINGS: AudioSettings = {
   motionFusion: true,
   speedCalib: 0,
   autoStartOnCarPlay: true,
-  stereoWidth: true
+  stereoWidth: true,
+  carZeroTo100Sec: 5.6,
+  adaptiveThrottleLearn: true
 };
 
 function loadSavedState(): { carId: string; mode: DriveMode; settings: AudioSettings } {
@@ -142,6 +146,7 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AudioSettings>(saved.settings);
   const [running, setRunning] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
   const [pedalSettingsOpen, setPedalSettingsOpen] = useState(false);
   const [pedalConfig, setPedalConfig] = useState<PedalConfig>(() => loadSavedPedalConfig());
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -162,6 +167,52 @@ export const App: React.FC = () => {
   const [debugRecording, setDebugRecording] = useState(false);
   const [debugCount, setDebugCount] = useState(0);
   const [debugLiveLine, setDebugLiveLine] = useState('等待点火采集实车参数…');
+  const [learnProfile, setLearnProfile] = useState<ThrottleLearnProfile>({
+    learnedPeakMs2: null,
+    learnedCruiseMs2: null,
+    sampleCount: 0,
+    bestZeroTo100Sec: null,
+    updatedAt: 0
+  });
+  const [diagSnap, setDiagSnap] = useState<{
+    gpsKmh: number;
+    spdKmh: number;
+    gpsHz: number;
+    accuracyM: number | null;
+    lastFixAgeMs: number | null;
+    usingNativeGps: boolean;
+    usingNativeMotion: boolean;
+    imuH: number;
+    yaw: number;
+    fwdConf: number;
+    accelMs2: number;
+    maxAccelRef: number;
+    thrPct: number;
+    rpm: number;
+    gear: number;
+    driveState: string;
+    overrun: boolean;
+    outLvl: number;
+  }>({
+    gpsKmh: 0,
+    spdKmh: 0,
+    gpsHz: 0,
+    accuracyM: null,
+    lastFixAgeMs: null,
+    usingNativeGps: false,
+    usingNativeMotion: false,
+    imuH: 0,
+    yaw: 0,
+    fwdConf: 0,
+    accelMs2: 0,
+    maxAccelRef: 5.85,
+    thrPct: 0,
+    rpm: 0,
+    gear: 1,
+    driveState: 'idle',
+    overrun: false,
+    outLvl: 0
+  });
   const [pedalThrottle, setPedalThrottle] = useState(0);
   const [pedalBrake, setPedalBrake] = useState(0);
   const [cruiseSpeed, setCruiseSpeed] = useState<number | null>(null);
@@ -278,12 +329,15 @@ export const App: React.FC = () => {
   const startedByCarPlayRef = useRef(false);
   const manualStoppedInCarPlayRef = useRef(false);
   const debugModeRef = useRef(false);
+  const diagOpenRef = useRef(false);
   const debugRecordingRef = useRef(false);
   const debugLogsRef = useRef<string[]>([]);
   const debugRecStartRef = useRef<number>(0);
   const lastDebugSampleRef = useRef<number>(0);
+  const lastDiagRef = useRef(diagSnap);
 
   debugModeRef.current = debugMode;
+  diagOpenRef.current = diagOpen;
   debugRecordingRef.current = debugRecording;
 
   settingsRef.current = settings;
@@ -304,6 +358,7 @@ export const App: React.FC = () => {
     gearbox.setMode(driveMode);
     audioRef.current = audio;
     gearboxRef.current = gearbox;
+    setLearnProfile(gearbox.getThrottleLearnProfile());
 
     return () => {
       audio.dispose();
@@ -378,14 +433,14 @@ export const App: React.FC = () => {
 
   // 弹窗打开时锁定底层页面滚动，避免 iOS WKWebView 背后滚动造成 fixed 弹窗命中偏移
   useEffect(() => {
-    const anyModal = settingsOpen || pedalSettingsOpen || unlockModalOpen || Boolean(updateModal);
+    const anyModal = settingsOpen || diagOpen || pedalSettingsOpen || unlockModalOpen || Boolean(updateModal);
     if (!anyModal) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = prev;
     };
-  }, [settingsOpen, pedalSettingsOpen, unlockModalOpen, updateModal]);
+  }, [settingsOpen, diagOpen, pedalSettingsOpen, unlockModalOpen, updateModal]);
 
   // 页面空闲后静默预下载核心音频采样包（放炮 / 195拖拉机 / BMW i3，总计仅 ~1.2MB），实现切车/点火 0ms 秒播！
   useEffect(() => {
@@ -911,25 +966,62 @@ export const App: React.FC = () => {
         // 绝不因单帧音频异常阻断仪表盘实时渲染
       }
 
-      // 实车黑匣子 5Hz 录帧（锁屏后台同样持续记录）
-      if ((debugModeRef.current || debugRecordingRef.current) && now - lastDebugSampleRef.current >= 200) {
+      // 实车黑匣子 + 实时诊断 5Hz 录帧（锁屏后台同样持续记录，黑匣子直连诊断指标一眼看全！）
+      if (
+        (debugModeRef.current || debugRecordingRef.current || diagOpenRef.current) &&
+        now - lastDebugSampleRef.current >= 200
+      ) {
         lastDebugSampleRef.current = now;
         const rawGpsKmh = (sample.rawSpeedMs ?? sample.speedMs) * 3.6;
         const imuH = sample.imuHorizMs2 ?? 0;
         const yaw = sample.yawRate ?? 0;
         const outLvl = audioRef.current.getLastOutputLevel();
+        const gpsHz = sample.gpsHz ?? 0;
+        const accM = sample.accuracyMeters !== undefined && Number.isFinite(sample.accuracyMeters) ? Math.round(sample.accuracyMeters) : -1;
+        const fwdConf = sample.fwdConfidence ?? 0;
+        const maxAccelRef = nextSnap.maxAccelRef ?? 5.85;
+        const latestDiag = {
+          gpsKmh: rawGpsKmh,
+          spdKmh: nextSnap.speedKmh,
+          gpsHz,
+          accuracyM: accM >= 0 ? accM : null,
+          lastFixAgeMs: sample.lastFixAgeMs ?? null,
+          usingNativeGps: Boolean(sample.usingNativeGps),
+          usingNativeMotion: Boolean(sample.usingNativeMotion),
+          imuH,
+          yaw,
+          fwdConf,
+          accelMs2: sample.accelMs2,
+          maxAccelRef,
+          thrPct: Math.round(nextSnap.load * 100),
+          rpm: Math.round(nextSnap.rpm),
+          gear: nextSnap.gear,
+          driveState: nextSnap.driveState ?? 'idle',
+          overrun: nextSnap.overrun,
+          outLvl
+        };
+        lastDiagRef.current = latestDiag;
+
         if (debugRecordingRef.current) {
           const relSec = ((now - debugRecStartRef.current) / 1000).toFixed(1);
-          const row = `${relSec},${rawGpsKmh.toFixed(1)},${nextSnap.speedKmh.toFixed(1)},${sample.accelMs2.toFixed(2)},${imuH.toFixed(2)},${yaw.toFixed(2)},${Math.round(nextSnap.load * 100)},${Math.round(nextSnap.rpm)},${nextSnap.gear},${nextSnap.driveState ?? ''},${nextSnap.overrun ? 1 : 0},${nextSnap.shifting},${outLvl.toFixed(2)}`;
+          const row = `${relSec},${rawGpsKmh.toFixed(1)},${nextSnap.speedKmh.toFixed(1)},${sample.accelMs2.toFixed(2)},${imuH.toFixed(2)},${yaw.toFixed(2)},${latestDiag.thrPct},${latestDiag.rpm},${nextSnap.gear},${latestDiag.driveState},${nextSnap.overrun ? 1 : 0},${nextSnap.shifting},${outLvl.toFixed(2)},${gpsHz.toFixed(2)},${accM},${fwdConf.toFixed(1)},${maxAccelRef.toFixed(2)}`;
           debugLogsRef.current.push(row);
           if (debugLogsRef.current.length > 1000) {
             debugLogsRef.current.shift();
           }
         }
-        if (!isNativeBg && debugModeRef.current) {
-          setDebugLiveLine(
-            `GPS ${rawGpsKmh.toFixed(1)}→${nextSnap.speedKmh.toFixed(1)} | ACC ${sample.accelMs2 >= 0 ? '+' : ''}${sample.accelMs2.toFixed(2)} | IMU ${imuH.toFixed(2)} Y${yaw.toFixed(2)} | THR ${Math.round(nextSnap.load * 100)}% | ${Math.round(nextSnap.rpm)}R M${nextSnap.gear} | ${nextSnap.driveState ?? '-'} | LVL ${outLvl.toFixed(2)}`
-          );
+        if (!isNativeBg) {
+          if (diagOpenRef.current) {
+            setDiagSnap(latestDiag);
+            if (gearboxRef.current) {
+              setLearnProfile(gearboxRef.current.getThrottleLearnProfile());
+            }
+          }
+          if (debugModeRef.current) {
+            setDebugLiveLine(
+              `GPS ${rawGpsKmh.toFixed(1)}→${nextSnap.speedKmh.toFixed(1)} (${gpsHz.toFixed(1)}Hz ±${accM >= 0 ? accM : '-'}m) | ACC ${sample.accelMs2 >= 0 ? '+' : ''}${sample.accelMs2.toFixed(2)}/${maxAccelRef.toFixed(1)} | IMU ${imuH.toFixed(2)} L${fwdConf.toFixed(1)} | THR ${latestDiag.thrPct}% | ${latestDiag.rpm}R M${nextSnap.gear} | ${latestDiag.driveState} | LVL ${outLvl.toFixed(2)}`
+            );
+          }
           if (debugRecordingRef.current) {
             setDebugCount(debugLogsRef.current.length);
           }
@@ -947,6 +1039,10 @@ export const App: React.FC = () => {
         if (nextSnap.speedKmh >= 100 && !sample.signalLost) {
           setBestZeroTo100((prev) => (prev === null || elapsed < prev ? elapsed : prev));
           setLiveZeroTo100(elapsed);
+          gearboxRef.current?.recordZeroTo100(elapsed);
+          if (gearboxRef.current) {
+            setLearnProfile(gearboxRef.current.getThrottleLearnProfile());
+          }
           armedForRunRef.current = false;
           runStartPerfRef.current = null;
         } else if (sample.signalLost || elapsed > 18 || nextSnap.accelMs2 < -0.5) {
@@ -1028,7 +1124,10 @@ export const App: React.FC = () => {
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp = `${pad(nowDate.getMonth() + 1)}${pad(nowDate.getDate())}_${pad(nowDate.getHours())}${pad(nowDate.getMinutes())}`;
     const filename = `BimmerRoar_${preset.id}_${stamp}.csv`;
-    const header = `# BimmerRoar v1.8.3 | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const lp = gearboxRef.current?.getThrottleLearnProfile();
+    const d = lastDiagRef.current;
+    const engineTag = nativeAudioActive ? 'native' : workletActive ? 'worklet' : 'harmonic';
+    const header = `# BimmerRoar v${APP_WEB_VERSION} | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | src=${sourceType} | car0100=${(settings.carZeroTo100Sec ?? 5.6).toFixed(1)}s | learnPeak=${lp?.learnedPeakMs2 ? lp.learnedPeakMs2.toFixed(2) : '-'} (n=${lp?.sampleCount ?? 0}) | audio=${engineTag}:${audioState} | out=${currentAudioOutput || 'default'} | gps=${d.usingNativeGps ? 'native' : 'web'}:${d.gpsHz.toFixed(2)}Hz ±${d.accuracyM ?? '-'}m | imu=${d.usingNativeMotion ? 'native' : 'web'} lock=${d.fwdConf.toFixed(1)} | frames=${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl,gpsHz,accM,lock,maxA\n`;
     const text = header + rows.join('\n');
 
     const iosBridge = getNativeIosBridge();
@@ -1079,7 +1178,10 @@ export const App: React.FC = () => {
     // 微信单条消息限长：复制模式自动抽稀为最近 45 秒 1Hz 精简摘要（约 1500 字永不截断）；全量请点「发微信 CSV」
     const recent = rows.slice(-225);
     const sampled = recent.filter((_, idx) => idx % 5 === 0 || idx === recent.length - 1);
-    const header = `# BimmerRoar v1.7.3 (45s摘要) | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | rows=${sampled.length}/${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl\n`;
+    const lp = gearboxRef.current?.getThrottleLearnProfile();
+    const d = lastDiagRef.current;
+    const engineTag = nativeAudioActive ? 'native' : workletActive ? 'worklet' : 'harmonic';
+    const header = `# BimmerRoar v${APP_WEB_VERSION} (诊断+45s摘要) | car=${preset.id} | mode=${driveMode} | vol=${Math.round(settings.volume * 100)}% | car0100=${(settings.carZeroTo100Sec ?? 5.6).toFixed(1)}s | learn=${lp?.learnedPeakMs2 ? lp.learnedPeakMs2.toFixed(2) : '-'}(n=${lp?.sampleCount ?? 0}) | audio=${engineTag}:${audioState} | gps=${d.usingNativeGps ? 'native' : 'web'}:${d.gpsHz.toFixed(2)}Hz ±${d.accuracyM ?? '-'}m | imu=${d.usingNativeMotion ? 'native' : 'web'} lock=${d.fwdConf.toFixed(1)} | rows=${sampled.length}/${rows.length}\nt,gpsKmh,spdKmh,acc,imuH,yaw,thrPct,rpm,gear,state,overrun,shift,lvl,gpsHz,accM,lock,maxA\n`;
     const text = header + sampled.join('\n');
 
     // 1. 优先走 Android / iOS 原生系统剪贴板（100% 绕过 WebView 权限限制，必成功！）
@@ -1227,7 +1329,26 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="icon-btn"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              if (gearboxRef.current) {
+                setLearnProfile(gearboxRef.current.getThrottleLearnProfile());
+              }
+              setDiagOpen(true);
+            }}
+            aria-label="GPS与声浪实时诊断"
+            title="GPS 与声浪实时诊断"
+          >
+            <Activity size={19} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => {
+              if (gearboxRef.current) {
+                setLearnProfile(gearboxRef.current.getThrottleLearnProfile());
+              }
+              setSettingsOpen(true);
+            }}
             aria-label="声浪与传感器设置"
           >
             <Settings size={19} />
@@ -1560,6 +1681,60 @@ export const App: React.FC = () => {
                 />
               </div>
 
+              <div className="calib-card">
+                <div className="field-row">
+                  <span>本车 0-100 km/h 动力标定（感知油门深浅控音量）</span>
+                  <strong>{(settings.carZeroTo100Sec ?? 5.6).toFixed(1)} 秒</strong>
+                </div>
+                <div className="calib-preset-row">
+                  {[
+                    { label: '家用 10s', val: 10.0 },
+                    { label: '舒适 7.5s', val: 7.5 },
+                    { label: '宝马i3 5.6s', val: 5.6 },
+                    { label: '性能 4.2s', val: 4.2 },
+                    { label: '狂暴 3.0s', val: 3.0 }
+                  ].map((item) => (
+                    <button
+                      key={item.val}
+                      type="button"
+                      className={`calib-chip ${Math.abs((settings.carZeroTo100Sec ?? 5.6) - item.val) < 0.15 ? 'active' : ''}`}
+                      onClick={() => setSettings((s) => ({ ...s, carZeroTo100Sec: item.val }))}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                <TouchSlider
+                  ariaLabel="本车零百加速秒数"
+                  min={2.5}
+                  max={14}
+                  step={0.1}
+                  value={settings.carZeroTo100Sec ?? 5.6}
+                  onChange={(v) => setSettings((s) => ({ ...s, carZeroTo100Sec: Number(v.toFixed(1)) }))}
+                />
+                <div className="calib-meta-row">
+                  <small>
+                    理论起步满油基准 {nominalPeakAccelFromZeroTo100(settings.carZeroTo100Sec ?? 5.6).toFixed(1)} m/s²
+                    {learnProfile.sampleCount > 0 && learnProfile.learnedPeakMs2
+                      ? ` · 已静默学习 ${learnProfile.sampleCount} 段加速（实测峰值 ${learnProfile.learnedPeakMs2.toFixed(1)} m/s²${learnProfile.bestZeroTo100Sec ? ` · 最快破百 ${learnProfile.bestZeroTo100Sec}s` : ''}）`
+                      : ' · 缓踩轻柔克制、码表快攀自动咆哮'}
+                  </small>
+                  {learnProfile.sampleCount > 0 && (
+                    <button
+                      type="button"
+                      className="invite-sync-btn"
+                      onClick={() => {
+                        const cleared = gearboxRef.current?.resetThrottleLearn();
+                        if (cleared) setLearnProfile(cleared);
+                        showToast('已重置行车动力自学习数据');
+                      }}
+                    >
+                      重置学习
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="toggle-list">
                 <label className="toggle-item">
                   <div>
@@ -1679,8 +1854,20 @@ export const App: React.FC = () => {
 
                 <label className="toggle-item">
                   <div>
+                    <strong>行车静默自学习油门深浅（推荐）</strong>
+                    <small>日常驾驶自动根据本车真实加速幅度微调轻踩与大油门音量曲线</small>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.adaptiveThrottleLearn !== false}
+                    onChange={(e) => setSettings((s) => ({ ...s, adaptiveThrottleLearn: e.target.checked }))}
+                  />
+                </label>
+
+                <label className="toggle-item">
+                  <div>
                     <strong>实车黑匣子调试模式（自动录参标定）</strong>
-                    <small>开启后点火即自动循环记录最近 3 分钟数据，下车直接点「复制日志」</small>
+                    <small>开启后点火即自动循环记录最近 3 分钟数据（已含 GPS 刷新率/误差/锁向诊断列）</small>
                   </div>
                   <input
                     type="checkbox"
@@ -1702,6 +1889,24 @@ export const App: React.FC = () => {
 
                 <div className="ota-update-card">
                   <div>
+                    <strong>GPS 与声浪实时诊断（直连黑匣子）</strong>
+                    <small>1 秒排查 GPS 刷新率、误差、惯导锁向与声音通道并导出 CSV</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="unlock-chip-btn"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      setDiagOpen(true);
+                    }}
+                  >
+                    <Activity size={13} />
+                    打开诊断
+                  </button>
+                </div>
+
+                <div className="ota-update-card">
+                  <div>
                     <strong>软件版本更新通道（当前 v{APP_WEB_VERSION}）</strong>
                     <small>支持免卸载免重装一键热更新声浪、车型与界面</small>
                   </div>
@@ -1716,6 +1921,116 @@ export const App: React.FC = () => {
                   </button>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GPS 与声浪实时诊断弹窗（已全面接入黑匣子：诊断数据与逐帧日志一键导出） */}
+      {diagOpen && (
+        <div className="modal-backdrop" onClick={() => setDiagOpen(false)}>
+          <div className="modal-sheet unlock-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-title">
+                <Activity size={18} color="#38bdf8" />
+                <h3>GPS 与声浪实时诊断 · 黑匣子</h3>
+              </div>
+              <button type="button" className="icon-btn" onClick={() => setDiagOpen(false)} aria-label="关闭">
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="modal-body">
+              {(() => {
+                const gpsOk = running && sourceType === 'gps' && diagSnap.lastFixAgeMs !== null && diagSnap.lastFixAgeMs < 3500;
+                const gpsSlow = gpsOk && diagSnap.gpsHz > 0 && diagSnap.gpsHz < 0.7;
+                const gpsFuzzy = gpsOk && diagSnap.accuracyM !== null && diagSnap.accuracyM > 30;
+                const audioOk = running && (nativeAudioActive || audioState === 'running');
+                const verdict = !running
+                  ? { cls: 'warn', title: '尚未点火运行', sub: '请先切到「GPS 驾驶」并点击点火，开动一小段即可查看完整定位与惯导数据。' }
+                  : sourceType !== 'gps'
+                    ? { cls: 'warn', title: `当前处于 ${sourceType === 'demo' ? '演示试听' : 'OBD'} 模式`, sub: '如需排查实车 GPS 延迟，请切至「GPS 驾驶」模式上路检测。' }
+                    : !gpsOk
+                      ? { cls: 'err', title: '未收到有效 GPS 车速信号', sub: '请检查手机系统定位权限是否开启「精确位置」，并移步室外避开地库或厚金属隔热膜。' }
+                      : gpsFuzzy || gpsSlow
+                        ? { cls: 'warn', title: 'GPS 信号偏弱或刷新偏慢', sub: `当前 ${diagSnap.gpsHz.toFixed(2)} Hz / 误差 ±${diagSnap.accuracyM ?? '-'}m，可能引起起步滞后；请确认已开启精确位置且手机靠近前挡。` }
+                        : { cls: 'ok', title: 'GPS + 声浪链路状态优秀', sub: `${diagSnap.usingNativeGps ? '原生卫星 GPS' : '网页 GPS'} ${diagSnap.gpsHz.toFixed(2)} Hz · 惯导${diagSnap.fwdConf >= 1.5 ? '已锁定车头方向（~200ms 响应）' : '行驶直线加速 2 秒即可锁定方向'}` };
+
+                return (
+                  <>
+                    <div className={`diag-banner ${verdict.cls}`}>
+                      <strong>{verdict.title}</strong>
+                      <small>{verdict.sub}</small>
+                    </div>
+
+                    <div className="diag-grid">
+                      <div className="diag-cell">
+                        <span>车速获取（原GPS → 融合）</span>
+                        <strong>{diagSnap.gpsKmh.toFixed(1)} → {diagSnap.spdKmh.toFixed(1)} km/h</strong>
+                        <small>{diagSnap.usingNativeGps ? '原生卫星通道' : sourceType === 'gps' ? '浏览器定位' : '非 GPS 模式'}</small>
+                      </div>
+                      <div className="diag-cell">
+                        <span>GPS 刷新速度 / 距上帧</span>
+                        <strong>{diagSnap.gpsHz > 0 ? `${diagSnap.gpsHz.toFixed(2)} Hz` : '统计中'}</strong>
+                        <small>{diagSnap.lastFixAgeMs !== null ? `上次更新 ${(diagSnap.lastFixAgeMs / 1000).toFixed(1)}s 前` : '等待首次定位'}</small>
+                      </div>
+                      <div className="diag-cell">
+                        <span>定位误差精度</span>
+                        <strong>{diagSnap.accuracyM !== null ? `±${diagSnap.accuracyM} m` : '待确认'}</strong>
+                        <small>{diagSnap.accuracyM !== null ? (diagSnap.accuracyM <= 15 ? '卫星锁定极佳' : diagSnap.accuracyM <= 35 ? '信号一般' : '偏弱/疑似模糊定位') : '等待定位'}</small>
+                      </div>
+                      <div className="diag-cell">
+                        <span>50Hz 惯导 & 车头锁向</span>
+                        <strong>{diagSnap.usingNativeMotion ? (diagSnap.fwdConf >= 1.5 ? `已锁定 (${diagSnap.fwdConf.toFixed(1)})` : `学习中 (${diagSnap.fwdConf.toFixed(1)})`) : '未接入原生惯导'}</strong>
+                        <small>IMU {diagSnap.imuH.toFixed(2)} m/s² · 转向 {diagSnap.yaw.toFixed(2)}</small>
+                      </div>
+                      <div className="diag-cell">
+                        <span>相对油门深浅 / 满油基准</span>
+                        <strong>{diagSnap.thrPct}% · {diagSnap.maxAccelRef.toFixed(1)} m/s²</strong>
+                        <small>本车 {(settings.carZeroTo100Sec ?? 5.6).toFixed(1)}s 破百 · 已学 {learnProfile.sampleCount} 段</small>
+                      </div>
+                      <div className="diag-cell">
+                        <span>声音播放与实时电平</span>
+                        <strong>{audioOk ? `正常 (${diagSnap.outLvl.toFixed(2)})` : audioState}</strong>
+                        <small>{nativeAudioActive ? '原生 AVAudio' : workletActive ? '物理 Worklet' : '谐波内核'} · {currentAudioOutput || '默认输出'}</small>
+                      </div>
+                    </div>
+
+                    <div className="diag-blackbox-box">
+                      <div className="diag-blackbox-head">
+                        <div>
+                          <strong>黑匣子联动记录（含 GPS Hz / 精度 / 锁向 / 满油基准）</strong>
+                          <small>
+                            {debugRecording
+                              ? `正在后台 5Hz 录制 · 已录 ${debugCount} 帧 (${(debugCount * 0.2).toFixed(0)}s)`
+                              : debugCount > 0
+                                ? `已缓存 ${debugCount} 帧实车诊断日志，可直接发微信分析`
+                                : '点击下方开始录制后开 1 分钟，停车一键发 CSV 即可精准调校'}
+                          </small>
+                        </div>
+                      </div>
+                      <div className="diag-actions-row">
+                        <button
+                          type="button"
+                          className={`debug-btn ${debugRecording ? 'rec' : ''}`}
+                          onClick={() => {
+                            if (!debugMode) setDebugMode(true);
+                            handleToggleDebugRecord();
+                          }}
+                        >
+                          {debugRecording ? '● 停止录制' : '开始黑匣子录参'}
+                        </button>
+                        <button type="button" className="debug-btn" onClick={handleShareDebugCsv}>
+                          发微信 CSV
+                        </button>
+                        <button type="button" className="debug-btn" onClick={() => void handleCopyDebugLog()}>
+                          复制诊断摘要
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>

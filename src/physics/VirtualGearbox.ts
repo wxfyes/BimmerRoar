@@ -1,4 +1,5 @@
 import type { AudioSettings, CarPreset, DriveMode, DriveState, GearboxSnapshot, TelemetrySample } from '../types/engine';
+import { ThrottleLearner, type ThrottleLearnProfile } from './ThrottleLearner';
 
 const WHEEL_CIRCUMFERENCE_M = 2.14; // 宝马 i3 轮胎周长
 // 真宝马 ZF 8AT 巡航/滑行升入各档位最低允许车速（km/h）：杜绝 19 码升 3 档、26 码升 4 档、34 码升 5 档
@@ -38,8 +39,10 @@ export class VirtualGearbox {
   private coastTimer = 0;
   private steadyCruiseTimer = 0;
   private wasOverrunState = false;
+  private overrunHoldTimer = 0; // COAST <-> DRIVE 最小驻留防抖（280ms），彻底根治 0.2s 连跳抽搐！
   private liftOffArmed = false;
   private driveState: DriveState = 'idle';
+  private readonly throttleLearner = new ThrottleLearner();
 
   private pendingPops: { delay: number; strength: number }[] = [];
   private popCounter = 0;
@@ -84,8 +87,21 @@ export class VirtualGearbox {
     this.coastTimer = 0;
     this.steadyCruiseTimer = 0;
     this.wasOverrunState = false;
+    this.overrunHoldTimer = 0;
     this.liftOffArmed = false;
     this.driveState = 'idle';
+  }
+
+  public getThrottleLearnProfile(): ThrottleLearnProfile {
+    return this.throttleLearner.getProfile();
+  }
+
+  public resetThrottleLearn(): ThrottleLearnProfile {
+    return this.throttleLearner.reset();
+  }
+
+  public recordZeroTo100(sec: number): void {
+    this.throttleLearner.recordZeroTo100(sec);
   }
 
   public notifyBov(): void {
@@ -171,7 +187,18 @@ export class VirtualGearbox {
     const isCornering = Boolean(telemetry.isCornering);
     const signalLost = Boolean(telemetry.signalLost);
 
-    // 1. 回归 v1.4.2 纯净线性虚拟油门与收油/刹车判别（移除易造成油门发飘的峰值保持）
+    // 1. 基于本车零百性能标定 + 静默自学习的“相对油门深浅”映射（低踩克制低沉、码表快攀咆哮爆发）
+    const zeroTo100Sec = settings.carZeroTo100Sec ?? 5.6;
+    const adaptiveLearn = settings.adaptiveThrottleLearn !== false;
+    const maxAccelRef = this.throttleLearner.getEffectiveMaxAccel(speedKmh, zeroTo100Sec, adaptiveLearn);
+    if (telemetry.throttleOverride === undefined && telemetry.source === 'gps') {
+      this.throttleLearner.observe(speedKmh, accel, dt, zeroTo100Sec, adaptiveLearn, isCornering, signalLost);
+    }
+
+    if (this.overrunHoldTimer > 0) {
+      this.overrunHoldTimer = Math.max(0, this.overrunHoldTimer - dt);
+    }
+
     let targetLoad = 0.03;
     let overrun = false;
 
@@ -184,29 +211,42 @@ export class VirtualGearbox {
     } else if (speedMs < 0.35 && accel < 0.2) {
       // 停车等红灯抗 GPS 微小漂移，锁定极低怠速负载；一旦刚轻踩起步 (accel >= 0.20) 立刻脱离怠速响应！
       targetLoad = 0.03;
-    } else if (accel <= -0.32 || (this.wasOverrunState && accel < -0.15)) {
-      // 迟滞防抖：进入滑行门槛 -0.32（抗巡航 GPS 微抖）；一旦处于滑行，直到 accel >= -0.15 才退出；
-      // 滑行下限设为 0.60 m/s (2.16 km/h) 与怠速 (<2.2 km/h) 无缝衔接，彻底消除刹停前 0.2s 闪回 cruise 亮一下！
-      targetLoad = 0;
-      overrun = speedMs > 0.6;
+      overrun = false;
     } else {
-      const cornerMul = isCornering ? 0.8 : 1.0;
-      // 1 档起步段适度柔和油门斜率，避免电车轻中脚起步直接顶到 90% 地板油发炸，深踩地板油依然满额爆发！
-      const firstGearSoft = this.gear === 0 && speedKmh < 28 ? 0.84 : 1.0;
-      targetLoad = clamp(
-        (0.12 + 0.21 * Math.pow(Math.max(0, accel), 1.06) * (0.62 + 0.76 * settings.intensity) * firstGearSoft) * cornerMul,
-        0.07,
-        1
-      );
+      const wantOverrun = (accel <= -0.34 || (this.wasOverrunState && accel < -0.16)) && speedMs > 0.6;
+      const strongOverride =
+        (wantOverrun && accel <= -1.15) || (!wantOverrun && accel >= 0.85);
+      if (wantOverrun !== this.wasOverrunState) {
+        if (this.overrunHoldTimer <= 0 || strongOverride) {
+          overrun = wantOverrun;
+          this.overrunHoldTimer = 0.28;
+        } else {
+          overrun = this.wasOverrunState;
+        }
+      } else {
+        overrun = wantOverrun;
+      }
+
+      if (overrun) {
+        targetLoad = 0;
+      } else {
+        const cornerMul = isCornering ? 0.82 : 1.0;
+        // 相对油门深浅：将当前加速度除以本车在当前车速下的满油门能力 maxAccelRef
+        // 宝马 i3 (5.6s) 起步 maxRef≈5.85：缓踩 1.0 -> ~20%，半脚 2.6 -> ~48%，地板油 4.8+ -> 90~100%；
+        // 80 码高速超车 maxRef≈3.3：深踩 2.4 -> ~78% 同样瞬间咆哮！
+        const effortRatio = clamp(Math.max(0, accel) / maxAccelRef, 0, 1.15);
+        const shapedEffort = Math.pow(effortRatio, 0.94) * (0.72 + 0.42 * settings.intensity);
+        targetLoad = clamp((0.06 + 0.94 * shapedEffort) * cornerMul, 0.06, 1);
+      }
     }
     this.wasOverrunState = overrun;
 
     const loadTau = targetLoad > this.load ? 0.045 : overrun ? 0.085 : 0.1;
     this.load += (targetLoad - this.load) * (1 - Math.exp(-dt / loadTau));
 
-    // 全速域稳态定速计时（覆盖市区 40 km/h 到高速 120 km/h，只要右脚稳住不再加速就开始计时）
+    // 全速域稳态定速计时（覆盖 6 km/h 堵车蠕行到高速 120 km/h，只要右脚稳住不再加速就开始计时）
     const isSteadyCruiseNow =
-      speedKmh >= 18 && !overrun && !signalLost && Math.abs(accel) < 0.38 && this.load < 0.28;
+      speedKmh >= 6 && !overrun && !signalLost && Math.abs(accel) < 0.35 && this.load < 0.26;
     if (isSteadyCruiseNow) {
       this.steadyCruiseTimer = Math.min(10, this.steadyCruiseTimer + dt);
     } else {
@@ -257,7 +297,8 @@ export class VirtualGearbox {
         popTrigger: this.popCounter,
         bovTrigger: this.bovCounter,
         shiftRange: [p.idleRpm, p.redlineRpm],
-        driveState: this.driveState
+        driveState: this.driveState,
+        maxAccelRef
       };
     }
 
@@ -574,7 +615,8 @@ export class VirtualGearbox {
       popTrigger: this.popCounter,
       bovTrigger: this.bovCounter,
       shiftRange: [Math.round(downRpm), Math.round(upRpm)],
-      driveState: this.driveState
+      driveState: this.driveState,
+      maxAccelRef
     };
   }
 }
