@@ -185,13 +185,14 @@ export class VirtualGearbox {
     const accel = telemetry.accelMs2;
     const speedKmh = speedMs * 3.6;
     const isCornering = Boolean(telemetry.isCornering);
+    const isReverse = Boolean(telemetry.isReverse);
     const signalLost = Boolean(telemetry.signalLost);
 
     // 1. 基于本车零百性能标定 + 静默自学习的“相对油门深浅”映射（低踩克制低沉、码表快攀咆哮爆发）
     const zeroTo100Sec = settings.carZeroTo100Sec ?? 5.6;
     const adaptiveLearn = settings.adaptiveThrottleLearn !== false;
     const maxAccelRef = this.throttleLearner.getEffectiveMaxAccel(speedKmh, zeroTo100Sec, adaptiveLearn);
-    if (telemetry.throttleOverride === undefined && telemetry.source === 'gps') {
+    if (telemetry.throttleOverride === undefined && telemetry.source === 'gps' && !isReverse) {
       this.throttleLearner.observe(speedKmh, accel, dt, zeroTo100Sec, adaptiveLearn, isCornering, signalLost);
     }
 
@@ -208,6 +209,10 @@ export class VirtualGearbox {
     } else if (signalLost) {
       targetLoad = 0.04;
       overrun = speedMs > 2.5;
+    } else if (isReverse) {
+      // R 档倒车柔音保护：保持极克制的低转负荷，杜绝倒车瞎拉高转与倒车刹车误轰！
+      targetLoad = clamp(0.05 + (speedKmh / 18) * 0.1, 0.05, 0.15);
+      overrun = false;
     } else if (speedMs < 0.35 && accel < 0.2) {
       // 停车等红灯抗 GPS 微小漂移，锁定极低怠速负载；一旦刚轻踩起步 (accel >= 0.20) 立刻脱离怠速响应！
       targetLoad = 0.03;
@@ -257,6 +262,9 @@ export class VirtualGearbox {
     const isHeavyBrake = overrun && accel < -2.1 && speedKmh > 10;
     if (signalLost) {
       this.driveState = 'signal_lost';
+    } else if (isReverse) {
+      this.driveState = 'reverse';
+      this.gear = 0;
     } else if (speedKmh < 2.2 && this.load < 0.16) {
       this.driveState = 'idle';
     } else if (isHeavyBrake) {
@@ -514,14 +522,17 @@ export class VirtualGearbox {
     //    195 拖拉机为干式离合器硬连接，禁用超跑 +1150 转液力滑差，改用柔和线性联动 + 离心调速器平稳限速！
     const wheelRpm = this.wheelRpmToEngineRpm(speedMs, this.gear);
     let targetRpm = Math.max(p.idleRpm, wheelRpm);
-    if (isTractor) {
+    if (isReverse) {
+      // R 档挪车低转沉稳联动（怠速 ~ +480rpm），绝不瞎吼
+      targetRpm = p.idleRpm + Math.min(480, speedKmh * 28 + this.load * 320);
+    } else if (isTractor) {
       if (!overrun && this.gear === 0 && speedMs < 4.5 && this.load > 0.08) {
         const slipFade = Math.pow(Math.max(0, 1 - speedMs / 4.5), 1.2);
         targetRpm = Math.max(targetRpm, p.idleRpm + wheelRpm * 0.55 + this.load * 220 * slipFade);
       }
-    } else if (!isSmoothEv && !overrun && this.gear === 0 && speedMs < 6.0 && this.load > 0.08) {
-      const slipFade = Math.pow(Math.max(0, 1 - speedMs / 6.0), 1.45);
-      const launchRpm = p.idleRpm + wheelRpm * 0.82 + this.load * 920 * slipFade;
+    } else if (!isSmoothEv && !overrun && this.gear === 0 && speedMs < 5.5 && this.load > 0.08) {
+      const slipFade = Math.pow(Math.max(0, 1 - speedMs / 5.5), 1.5);
+      const launchRpm = p.idleRpm + wheelRpm * 0.8 + this.load * 720 * slipFade;
       targetRpm = Math.max(targetRpm, launchRpm);
     }
 

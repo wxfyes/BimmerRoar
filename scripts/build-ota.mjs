@@ -64,13 +64,13 @@ fs.mkdirSync(otaDir, { recursive: true });
 fs.writeFileSync(path.join(otaDir, 'bundle.brp'), compressed);
 
 const manifest = {
-  version: String(pkg.version || '1.9.7'),
+  version: String(pkg.version || '1.9.8'),
   minNativeVersion: '1.9.5',
   bundlePath: '/ota/bundle.brp',
   size: compressed.length,
   fileCount: files.length,
   sha256,
-  notes: '新增本车0-100动力标定与油门深浅自学习（缓踩低沉、深踩咆哮）、彻底解决9码低速过响与松油音量倒挂抽搐，并新增直连黑匣子的GPS与声浪实时诊断面板',
+  notes: '补齐真车采样2-18码低速柔音并平滑1档末段音量、修复爬坡稳踩油门被惯导抬头误判成滑行、新增R档倒车智能识别柔音防假弹射（保留原汁原味松油滑行质感）',
   builtAt: new Date().toISOString()
 };
 

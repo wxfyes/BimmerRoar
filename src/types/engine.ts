@@ -29,6 +29,7 @@ export type SoundClass =
 
 export type DriveState =
   | 'idle'
+  | 'reverse'
   | 'launch'
   | 'accelerate'
   | 'cruise'
@@ -141,6 +142,7 @@ export interface TelemetrySample {
   gpsHz?: number;
   yawRate?: number; // rad/s，原生陀螺仪水平转向角速度
   isCornering?: boolean; // 是否处于明显转弯状态
+  isReverse?: boolean; // 是否识别为 R 档倒车状态（禁止倒车瞎拉转速/刹车假弹射）
   signalLost?: boolean; // 隧道/地库 GPS 信号丢失
   fwdConfidence?: number; // 原生 3D 惯导车头方向锁向置信度 (0~3)
   lastFixAgeMs?: number; // 距上一帧 GPS 到达耗时 (ms)

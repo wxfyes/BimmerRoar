@@ -27,6 +27,7 @@ interface Props {
 
 const DRIVE_STATE_LABEL: Record<DriveState, string> = {
   idle: '原地怠速',
+  reverse: 'R 档倒车',
   launch: '起步爆发',
   accelerate: '持续加速',
   cruise: '匀速巡航',

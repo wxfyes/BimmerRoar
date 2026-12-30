@@ -1959,9 +1959,10 @@ export class EngineAudio {
     const cfg = this.settings;
     const cls = SOUND_CLASS_PROFILES[p.soundClass] ?? SOUND_CLASS_PROFILES['turbo-perf'];
     const isBraking = driveState === 'brake';
-    const isLaunch = driveState === 'launch';
-    // 起步 1 档柔和控幅，与 2/3 档音量平顺对齐，彻底告别 1 档高转过冲发炸、升 2 档断崖变小
-    const launchBoost = isLaunch ? 0.92 : 1.0;
+    const isReverse = driveState === 'reverse';
+    // 起步 1 档全段平滑控幅（0~36 km/h 线性平滑释放，彻底消除 28 km/h 退出 launch 时突然从 0.77 跳到 0.89 的突兀爆响！）
+    const launchBlend = Math.max(0, Math.min(1, (speedKmh - 20) / 18));
+    const launchBoost = isReverse ? 0.58 : 0.88 + 0.12 * launchBlend;
     const brakeAtten = isBraking ? 0.94 : 1.0;
 
     // 智能油门深浅主动排气阀：
@@ -1996,12 +1997,17 @@ export class EngineAudio {
               ? 0.88 + 0.28 * valveCurve
               : 0.76 + 0.38 * valveCurve;
 
-    // 低速慢行温柔包络（彻底填平 2~18 km/h 音量真空带，盯在 9 码慢挪/慢滑不再轰隆吵耳；大脚弹射 load>0.55 自动全额放开！）
-    const lowSpeedNorm = Math.max(0, Math.min(1, (speedKmh - 2.0) / 16.0));
-    const lowSpeedPushRelease = overrun ? 0 : Math.max(0, Math.min(1, (loadInput - 0.32) / 0.42));
-    const lowSpeedBaseTame = overrun ? 0.68 + 0.32 * lowSpeedNorm : 0.72 + 0.28 * lowSpeedNorm;
+    // 低速慢行温柔包络（彻底填平 2~16 km/h 音量真空带，盯在 10 码以内慢挪/起步/慢滑不再轰隆吵耳；深踩大脚弹射 load>0.55 平滑放开！）
+    const lowSpeedNorm = Math.max(0, Math.min(1, (speedKmh - 2.0) / 14.0));
+    const lowSpeedPushRelease =
+      overrun || isReverse ? 0 : Math.max(0, Math.min(1, (loadInput - 0.4) / 0.45));
+    const lowSpeedBaseTame = isReverse
+      ? 0.55
+      : overrun
+        ? 0.62 + 0.38 * lowSpeedNorm
+        : 0.62 + 0.38 * lowSpeedNorm;
     const lowSpeedTame =
-      isColdStartFlare || speedKmh >= 18 || p.id === 'bmw-i3-iconic'
+      isColdStartFlare || speedKmh >= 16 || p.id === 'bmw-i3-iconic'
         ? 1.0
         : lowSpeedBaseTame + (1 - lowSpeedBaseTame) * lowSpeedPushRelease;
 
@@ -2318,7 +2324,13 @@ export class EngineAudio {
         : modeSpec.cut * cls.highFreqScale * highRevBright * activeValveCut * (1 - this.cruiseCalm * (cls.cruiseAtten * 0.72));
       const valveLevelScale = isTractor
         ? Math.max(0.82, modeSpec.vol * cls.volScale * (1 - this.cruiseCalm * 0.25))
-        : modeSpec.vol * cls.volScale * launchBoost * brakeAtten * activeValveVol * (1 - this.cruiseCalm * cls.cruiseAtten);
+        : modeSpec.vol *
+          cls.volScale *
+          launchBoost *
+          lowSpeedTame *
+          brakeAtten *
+          activeValveVol *
+          (1 - this.cruiseCalm * cls.cruiseAtten);
 
       // 真实座舱静止收阀（195 拖拉机怠速保持清脆响亮“突突突”，绝不压静音！）
       const idleLevelMul = isTractor ? 1 - this.idleCalm * 0.14 : 1 - this.idleCalm * 0.82;
